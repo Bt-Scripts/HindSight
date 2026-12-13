@@ -187,3 +187,29 @@ fn missing_audio_samples_drop_the_track_and_renumber() {
     assert_eq!(layout.tracks.len(), 1);
     assert_eq!(layout.tracks[0].presentation_duration(), 100);
 }
+
+#[test]
+fn audio_tracks_are_cut_to_the_shortest_so_players_pick_the_first() {
+    let edit = |segment_duration| Edit { segment_duration, media_time: 0 };
+    let track = |kind, edits: Vec<Edit>| TrackPlan {
+        kind,
+        track_id: 1,
+        timescale: 48_000,
+        sizes: vec![],
+        deltas: vec![],
+        sync: vec![],
+        runs: vec![],
+        media_duration: 0,
+        edits,
+    };
+    let mut tracks = vec![
+        track(TrackKind::Video, vec![edit(16_000)]),
+        track(TrackKind::Audio(0), vec![Edit { segment_duration: 5, media_time: EMPTY_EDIT }, edit(15_967)]),
+        track(TrackKind::Audio(1), vec![edit(15_946)]),
+    ];
+    equalize_audio_lengths(&mut tracks);
+    assert_eq!(tracks[0].presentation_duration(), 16_000);
+    assert_eq!(tracks[1].presentation_duration(), 15_946);
+    assert_eq!(tracks[1].edits[0].segment_duration, 5);
+    assert_eq!(tracks[2].presentation_duration(), 15_946);
+}

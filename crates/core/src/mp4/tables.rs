@@ -191,11 +191,25 @@ pub fn build_layout(plan: &ClipPlan) -> Result<Layout, Mp4Error> {
             edits: timing.edits,
         });
     }
+    equalize_audio_lengths(&mut tracks);
     Ok(Layout {
         tracks,
         copies,
         payload_len,
     })
+}
+
+pub fn equalize_audio_lengths(tracks: &mut [TrackPlan]) {
+    let is_audio = |t: &TrackPlan| matches!(t.kind, TrackKind::Audio(_));
+    let Some(shortest) = tracks.iter().filter(|t| is_audio(t)).map(TrackPlan::presentation_duration).min() else {
+        return;
+    };
+    for track in tracks.iter_mut().filter(|t| is_audio(t)) {
+        let excess = track.presentation_duration() - shortest;
+        if let Some(last) = track.edits.last_mut() {
+            last.segment_duration = last.segment_duration.saturating_sub(excess);
+        }
+    }
 }
 
 fn sync_points(samples: &[SampleEntry]) -> Vec<u32> {
