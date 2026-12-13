@@ -12,6 +12,7 @@ use windows::core::GUID;
 pub struct AppPaths {
     pub config_dir: PathBuf,
     pub config_file: PathBuf,
+    pub connection_file: PathBuf,
     pub logs_dir: PathBuf,
     pub buffer_dir: PathBuf,
     pub default_clips_dir: PathBuf,
@@ -24,6 +25,7 @@ impl AppPaths {
         let videos = known_folder(&FOLDERID_Videos)?;
         Ok(Self {
             config_file: config_dir.join("config.toml"),
+            connection_file: config_dir.join("connection.json"),
             config_dir,
             logs_dir: local_dir.join("logs"),
             buffer_dir: local_dir.join("buffer"),

@@ -2,6 +2,8 @@
 
 mod app;
 mod art;
+mod bridge;
+mod clipboard;
 mod config;
 mod logging;
 mod paths;
