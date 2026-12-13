@@ -7,3 +7,4 @@ streamdeck-plugin/*.sdPlugin/bin/
 streamdeck-plugin/*.sdPlugin/logs/
 *.streamDeckPlugin
 *.log
+.playwright-mcp/
