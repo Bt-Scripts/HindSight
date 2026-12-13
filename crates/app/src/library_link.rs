@@ -1,0 +1,189 @@
+use anyhow::{Context, Result};
+use hindsight_core::library::{
+    ClipEntry, ClipWatcher, Player, ThumbnailCache, copy_file_to_clipboard, delete_to_recycle_bin,
+    reveal_in_explorer, scan_clips,
+};
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use windows::Win32::Foundation::HWND;
+
+use crate::app::AppEvent;
+use crate::gui::{ClipItem, ClipsBackend, Thumb, VideoFactory, VideoSurface};
+use crate::ui::UiNotifier;
+
+pub struct ClipLibrary {
+    dir: RefCell<PathBuf>,
+    cache: ThumbnailCache,
+    watcher: RefCell<Option<ClipWatcher>>,
+    owner: HWND,
+    notifier: UiNotifier<AppEvent>,
+}
+
+impl ClipLibrary {
+    pub fn new(dir: PathBuf, cache_dir: &Path, owner: HWND, notifier: UiNotifier<AppEvent>) -> Result<Self> {
+        std::fs::create_dir_all(cache_dir).with_context(|| format!("creating {}", cache_dir.display()))?;
+        let cache = ThumbnailCache::new(cache_dir).context("starting the thumbnail cache")?;
+        forward_thumbnails(&cache, notifier.clone());
+        let library = Self {
+            dir: RefCell::new(dir),
+            cache,
+            watcher: RefCell::new(None),
+            owner,
+            notifier,
+        };
+        library.watch();
+        Ok(library)
+    }
+
+    pub fn set_dir(&self, dir: PathBuf) {
+        if *self.dir.borrow() == dir {
+            return;
+        }
+        *self.dir.borrow_mut() = dir;
+        self.watch();
+    }
+
+    fn watch(&self) {
+        let dir = self.dir.borrow().clone();
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            tracing::warn!("creating clips folder {}: {e}", dir.display());
+        }
+        let watcher = match ClipWatcher::new(&dir) {
+            Ok(watcher) => {
+                let events = watcher.events();
+                let notifier = self.notifier.clone();
+                let spawned = std::thread::Builder::new().name("clips-watch".into()).spawn(move || {
+                    for _ in events.iter() {
+                        notifier.send(AppEvent::ClipsChanged);
+                    }
+                });
+                if let Err(e) = spawned {
+                    tracing::warn!("starting clips watcher relay: {e}");
+                }
+                Some(watcher)
+            }
+            Err(e) => {
+                tracing::warn!("watching {}: {e}", dir.display());
+                None
+            }
+        };
+        *self.watcher.borrow_mut() = watcher;
+    }
+}
+
+fn forward_thumbnails(cache: &ThumbnailCache, notifier: UiNotifier<AppEvent>) {
+    let events = cache.events();
+    let spawned = std::thread::Builder::new().name("thumbs-relay".into()).spawn(move || {
+        for _ in events.iter() {
+            notifier.send(AppEvent::ThumbnailsReady);
+        }
+    });
+    if let Err(e) = spawned {
+        tracing::warn!("starting thumbnail relay: {e}");
+    }
+}
+
+fn to_item(entry: &ClipEntry) -> ClipItem {
+    ClipItem {
+        path: entry.path.clone(),
+        title: entry.title.clone(),
+        created: entry.created,
+        bytes: entry.bytes,
+        duration_ms: entry.duration_ms,
+    }
+}
+
+impl ClipsBackend for ClipLibrary {
+    fn list(&self) -> Vec<ClipItem> {
+        let dir = self.dir.borrow().clone();
+        match scan_clips(&dir) {
+            Ok(entries) => {
+                self.cache.prune(&entries);
+                entries.iter().map(to_item).collect()
+            }
+            Err(e) => {
+                tracing::warn!("scanning {}: {e}", dir.display());
+                Vec::new()
+            }
+        }
+    }
+
+    fn thumbnail(&self, path: &Path) -> Option<Thumb> {
+        self.cache.get(path).map(|t| Thumb {
+            width: t.width,
+            height: t.height,
+            bgra: t.bgra,
+        })
+    }
+
+    fn delete(&self, path: &Path) -> Result<()> {
+        delete_to_recycle_bin(path).with_context(|| format!("deleting {}", path.display()))?;
+        self.cache.forget(path);
+        Ok(())
+    }
+
+    fn reveal(&self, path: &Path) {
+        if let Err(e) = reveal_in_explorer(path) {
+            tracing::warn!("showing {} in Explorer: {e}", path.display());
+        }
+    }
+
+    fn copy_file(&self, path: &Path) -> Result<()> {
+        copy_file_to_clipboard(self.owner, path).with_context(|| format!("copying {}", path.display()))
+    }
+}
+
+pub struct PlayerFactory;
+
+impl VideoFactory for PlayerFactory {
+    fn open(&self, parent: HWND, path: &Path) -> Result<Box<dyn VideoSurface>> {
+        let player = Player::open(parent, path).with_context(|| format!("opening {}", path.display()))?;
+        Ok(Box::new(PlayerSurface(player)))
+    }
+}
+
+struct PlayerSurface(Player);
+
+fn log_player(what: &str, result: hindsight_core::library::LibraryResult<()>) {
+    if let Err(e) = result {
+        tracing::warn!("player {what}: {e}");
+    }
+}
+
+impl VideoSurface for PlayerSurface {
+    fn set_bounds(&mut self, x: i32, y: i32, width: i32, height: i32) {
+        log_player("resize", self.0.set_bounds(x, y, width, height));
+    }
+
+    fn play(&mut self) {
+        log_player("play", self.0.play());
+    }
+
+    fn pause(&mut self) {
+        log_player("pause", self.0.pause());
+    }
+
+    fn is_playing(&self) -> bool {
+        self.0.is_playing()
+    }
+
+    fn seek(&mut self, seconds: f64) {
+        log_player("seek", self.0.seek(seconds));
+    }
+
+    fn position(&self) -> f64 {
+        self.0.position()
+    }
+
+    fn duration(&self) -> f64 {
+        self.0.duration()
+    }
+
+    fn set_volume(&mut self, volume: f32) {
+        log_player("volume", self.0.set_volume(f64::from(volume)));
+    }
+
+    fn volume(&self) -> f32 {
+        self.0.volume() as f32
+    }
+}

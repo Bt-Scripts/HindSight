@@ -30,7 +30,6 @@ pub enum TrayState {
 }
 
 pub enum MenuEntry {
-    Label(String),
     Item {
         id: u32,
         label: String,
@@ -173,9 +172,6 @@ impl Drop for Tray {
 fn append_entry(menu: windows::Win32::UI::WindowsAndMessaging::HMENU, entry: &MenuEntry) {
     unsafe {
         match entry {
-            MenuEntry::Label(text) => {
-                let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, &HSTRING::from(text.as_str()));
-            }
             MenuEntry::Separator => {
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             }

@@ -65,6 +65,20 @@ pub fn recorder_line(status: &RecorderStatus, height: u32) -> String {
     }
 }
 
+pub fn sidebar_summary(status: &RecorderStatus, height: u32, buffer_minutes: u32) -> String {
+    match &status.state {
+        RecorderState::Starting => "Starting recorder".to_string(),
+        RecorderState::Restarting => "Restarting recorder".to_string(),
+        RecorderState::Error(message) => message.clone(),
+        RecorderState::Paused => format!("{} kept, not recording", clock(status.buffer_seconds_available.max(0.0) as u32)),
+        RecorderState::Recording => format!(
+            "{height}p{} \u{00B7} {} \u{00B7} last {buffer_minutes} min",
+            status.fps,
+            short_encoder(&status.encoder_name, status.hardware)
+        ),
+    }
+}
+
 fn short_encoder(name: &str, hardware: bool) -> &'static str {
     let lower = name.to_ascii_lowercase();
     if lower.contains("nvidia") || lower.contains("nvenc") {

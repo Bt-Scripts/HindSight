@@ -1,0 +1,288 @@
+use anyhow::{Context, Result};
+use std::cell::RefCell;
+use std::rc::Rc;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, PAINTSTRUCT};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, SetFocus};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CREATESTRUCTW, CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, IsIconic, IsWindow,
+    SW_RESTORE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, WINDOW_EX_STYLE, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_PARENTNOTIFY,
+    WM_RBUTTONUP, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_TIMER, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW,
+};
+use windows::core::{PCWSTR, w};
+
+use super::model::StatusModel;
+use super::win32::{apply_dark_frame, cursor_monitor_dpi, initial_frame, min_track, mods, point, register_class, track_leave};
+use super::state::{Deferred, WindowParams, WindowState};
+use super::folder;
+use crate::config::Config;
+
+const CLASS_NAME: PCWSTR = w!("Hindsight.Window");
+const WM_MOUSELEAVE: u32 = 0x02A3;
+
+type Shared = RefCell<WindowState>;
+
+pub struct MainWindow {
+    hwnd: HWND,
+    state: Rc<Shared>,
+}
+
+impl MainWindow {
+    pub fn open(params: WindowParams) -> Result<Self> {
+        register_class(CLASS_NAME, Some(window_proc))?;
+        let dpi = cursor_monitor_dpi();
+        let scale = dpi as f32 / 96.0;
+        let state = Rc::new(RefCell::new(WindowState::new(params, scale)?));
+        let raw = Rc::into_raw(Rc::clone(&state));
+        let style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
+        let frame = initial_frame(dpi, scale);
+        let created = unsafe {
+            let instance = GetModuleHandleW(None).context("getting module handle")?;
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                CLASS_NAME,
+                w!("Hindsight"),
+                style,
+                frame.left,
+                frame.top,
+                frame.right - frame.left,
+                frame.bottom - frame.top,
+                None,
+                None,
+                Some(instance.into()),
+                Some(raw.cast()),
+            )
+        };
+        let hwnd = match created {
+            Ok(hwnd) => hwnd,
+            Err(e) => {
+                if !state.borrow().attached {
+                    unsafe { drop(Rc::from_raw(raw)) };
+                }
+                return Err(e).context("creating the Hindsight window");
+            }
+        };
+        apply_dark_frame(hwnd);
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
+            let _ = SetForegroundWindow(hwnd);
+        }
+        Ok(Self { hwnd, state })
+    }
+
+    pub fn is_open(&self) -> bool {
+        let alive = unsafe { IsWindow(Some(self.hwnd)).as_bool() };
+        alive && !self.state.try_borrow().is_ok_and(|s| s.closed)
+    }
+
+    pub fn bring_to_front(&self) {
+        unsafe {
+            if IsIconic(self.hwnd).as_bool() {
+                let _ = ShowWindow(self.hwnd, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(self.hwnd);
+        }
+    }
+
+    pub fn close(&self) {
+        unsafe {
+            let _ = DestroyWindow(self.hwnd);
+        }
+    }
+
+    pub fn set_status(&self, status: StatusModel) {
+        self.update(|s| s.set_status(status));
+    }
+
+    pub fn set_config(&self, config: Config) {
+        self.update(|s| s.set_config(config));
+    }
+
+    pub fn refresh_clips(&self) {
+        self.update(WindowState::refresh_clips);
+    }
+
+    pub fn thumbnails_updated(&self) {
+        self.update(WindowState::thumbnails_updated);
+    }
+
+    fn update(&self, change: impl FnOnce(&mut WindowState)) {
+        match self.state.try_borrow_mut() {
+            Ok(mut state) if !state.closed => change(&mut state),
+            Ok(_) => {}
+            Err(_) => tracing::warn!("window is busy, update skipped"),
+        }
+    }
+}
+
+impl Drop for MainWindow {
+    fn drop(&mut self) {
+        if unsafe { IsWindow(Some(self.hwnd)).as_bool() } {
+            self.close();
+        }
+    }
+}
+
+fn shared(hwnd: HWND) -> Option<&'static Shared> {
+    let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const Shared;
+    unsafe { ptr.as_ref() }
+}
+
+fn with_state<R>(hwnd: HWND, run: impl FnOnce(&mut WindowState) -> R) -> Option<R> {
+    let cell = shared(hwnd)?;
+    let mut state = cell.try_borrow_mut().ok()?;
+    Some(run(&mut state))
+}
+
+fn run_deferred(hwnd: HWND) {
+    let Some(Some(job)) = with_state(hwnd, |s| s.deferred.take()) else {
+        return;
+    };
+    match job {
+        Deferred::PickFolder(start) => {
+            let result = folder::pick(hwnd, &start);
+            with_state(hwnd, |s| s.folder_picked(result));
+        }
+    }
+}
+
+fn dpi_changed(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
+    let dpi = (wparam.0 & 0xFFFF) as u32;
+    with_state(hwnd, |s| s.dpi_changed(dpi));
+    let suggested = lparam.0 as *const RECT;
+    if let Some(r) = unsafe { suggested.as_ref() } {
+        unsafe {
+            let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+}
+
+fn key(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let handled = with_state(hwnd, |s| s.key_down(wparam.0 as u32, mods())).unwrap_or(false);
+    if handled { LRESULT(0) } else { unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) } }
+}
+
+unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let result = dispatch(hwnd, msg, wparam, lparam);
+    run_deferred(hwnd);
+    result
+}
+
+fn dispatch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let default = || unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+    match msg {
+        WM_NCCREATE => {
+            let create = lparam.0 as *const CREATESTRUCTW;
+            if let Some(create) = unsafe { create.as_ref() } {
+                unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, create.lpCreateParams as isize) };
+                with_state(hwnd, |s| {
+                    s.hwnd = hwnd;
+                    s.attached = true;
+                });
+            }
+            default()
+        }
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            unsafe { BeginPaint(hwnd, &mut ps) };
+            with_state(hwnd, WindowState::paint);
+            unsafe {
+                let _ = EndPaint(hwnd, &ps);
+            }
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_SIZE => {
+            let (w, h) = ((lparam.0 & 0xFFFF) as u32, ((lparam.0 >> 16) & 0xFFFF) as u32);
+            with_state(hwnd, |s| s.resized(w, h));
+            LRESULT(0)
+        }
+        WM_GETMINMAXINFO => {
+            min_track(hwnd, lparam);
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            dpi_changed(hwnd, wparam, lparam);
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let (x, y) = point(lparam);
+            let entered = with_state(hwnd, |s| {
+                let entered = s.input.mouse.is_none();
+                s.mouse_move(x, y);
+                entered
+            });
+            if entered == Some(true) {
+                track_leave(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            with_state(hwnd, WindowState::mouse_leave);
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let (x, y) = point(lparam);
+            unsafe {
+                let _ = SetFocus(Some(hwnd));
+                SetCapture(hwnd);
+            }
+            with_state(hwnd, |s| s.mouse_down(x, y));
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = point(lparam);
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+            with_state(hwnd, |s| s.mouse_up(x, y));
+            LRESULT(0)
+        }
+        WM_RBUTTONUP => {
+            let (x, y) = point(lparam);
+            with_state(hwnd, |s| s.right_click(x, y));
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16;
+            with_state(hwnd, |s| s.wheel(delta));
+            LRESULT(0)
+        }
+        WM_KEYDOWN | WM_SYSKEYDOWN => key(hwnd, msg, wparam, lparam),
+        WM_SYSCHAR => {
+            let swallow = with_state(hwnd, |s| std::mem::take(&mut s.swallow_char)).unwrap_or(false);
+            if swallow { LRESULT(0) } else { default() }
+        }
+        WM_TIMER => {
+            with_state(hwnd, |s| s.timer(wparam.0));
+            LRESULT(0)
+        }
+        WM_PARENTNOTIFY => {
+            if (wparam.0 & 0xFFFF) as u32 == WM_LBUTTONDOWN {
+                with_state(hwnd, WindowState::video_clicked);
+            }
+            default()
+        }
+        WM_CLOSE => {
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            with_state(hwnd, WindowState::destroy);
+            LRESULT(0)
+        }
+        WM_NCDESTROY => {
+            let ptr = unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) } as *const Shared;
+            if !ptr.is_null() {
+                unsafe { drop(Rc::from_raw(ptr)) };
+            }
+            default()
+        }
+        _ => default(),
+    }
+}

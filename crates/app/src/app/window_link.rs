@@ -1,0 +1,207 @@
+use std::rc::Rc;
+
+use super::{App, AppEvent, ClickAction, log_failure};
+use crate::config::{self, Config};
+use crate::gui::{LinkState, MainWindow, RecorderState, StatusModel, UiCommand, WindowParams};
+use crate::library_link::{ClipLibrary, PlayerFactory};
+use crate::notice::{self, Notice};
+use crate::{clipboard, hotkey, plugin_install, shell};
+use hindsight_core::recorder::RecorderState as CoreState;
+
+impl App {
+    pub(super) fn open_window(&mut self) {
+        if let Some(window) = &self.window
+            && window.is_open()
+        {
+            window.bring_to_front();
+            return;
+        }
+        let library = match ClipLibrary::new(self.clips_dir(), &self.paths.thumbs_dir, self.hwnd, self.notifier.clone()) {
+            Ok(library) => Rc::new(library),
+            Err(e) => {
+                tracing::error!("opening clip library: {e:#}");
+                self.notify(Notice { title: "Clips could not load".into(), body: format!("{e:#}") }, ClickAction::None);
+                return;
+            }
+        };
+        let notifier = self.notifier.clone();
+        let params = WindowParams {
+            video: Box::new(PlayerFactory),
+            clips: library.clone(),
+            config: self.config.clone(),
+            default_clips_dir: self.paths.default_clips_dir.clone(),
+            status: self.status_model(),
+            on_command: Box::new(move |command| notifier.send(AppEvent::Window(command))),
+        };
+        match MainWindow::open(params) {
+            Ok(window) => {
+                self.window = Some(window);
+                self.library = Some(library);
+            }
+            Err(e) => {
+                tracing::error!("opening window: {e:#}");
+                self.notify(Notice { title: "Hindsight could not open".into(), body: format!("{e:#}") }, ClickAction::None);
+            }
+        }
+    }
+
+    pub(super) fn status_model(&self) -> StatusModel {
+        let (state, summary) = match &self.recorder {
+            None => (RecorderState::Stopped, "Starting recorder".to_string()),
+            Some(recorder) => {
+                let status = recorder.status();
+                let state = match &status.state {
+                    CoreState::Recording => RecorderState::Recording,
+                    CoreState::Paused => RecorderState::Paused,
+                    CoreState::Error(_) => RecorderState::Error,
+                    CoreState::Starting | CoreState::Restarting => RecorderState::Stopped,
+                };
+                (state, notice::sidebar_summary(&status, self.config.video.height, self.config.buffer.minutes))
+            }
+        };
+        StatusModel {
+            state,
+            summary,
+            shortcut: self.config.hotkey.keys.clone(),
+            stream_deck: LinkState::from_flags(self.server.is_some(), false),
+        }
+    }
+
+    pub(super) fn push_window_status(&self) {
+        if let Some(window) = &self.window {
+            window.set_status(self.status_model());
+        }
+    }
+
+    pub(super) fn clips_changed(&self) {
+        if let Some(window) = &self.window {
+            window.refresh_clips();
+        }
+    }
+
+    pub(super) fn thumbnails_ready(&self) {
+        if let Some(window) = &self.window {
+            window.thumbnails_updated();
+        }
+    }
+
+    pub(super) fn handle_command(&mut self, command: UiCommand) {
+        match command {
+            UiCommand::SaveClip => self.request_save(self.config.hotkey.seconds),
+            UiCommand::TogglePause => self.toggle_pause(),
+            UiCommand::InstallPlugin => self.install_plugin(),
+            UiCommand::CopyToken => self.copy_token(),
+            UiCommand::OpenLogs => log_failure("opening logs", shell::open_path(&self.paths.logs_dir)),
+            UiCommand::OpenClipsFolder => self.open_clips(),
+            UiCommand::OpenSettingsFile => log_failure("opening settings", shell::open_in_editor(&self.paths.config_file)),
+            UiCommand::SettingsChanged(next) => self.apply_settings(next),
+            UiCommand::Closed => self.window_closed(),
+        }
+    }
+
+    fn window_closed(&mut self) {
+        self.window = None;
+        self.library = None;
+        if !self.window_closed_once {
+            self.window_closed_once = true;
+            self.notify(
+                Notice {
+                    title: "Still recording".into(),
+                    body: "Hindsight is still recording. Open it again from the tray.".into(),
+                },
+                ClickAction::None,
+            );
+        }
+    }
+
+    fn apply_settings(&mut self, next: Config) {
+        let (next, warnings) = next.sanitized();
+        for warning in &warnings {
+            tracing::warn!("{warning}");
+        }
+        if let Err(e) = config::save(&self.paths.config_file, &next) {
+            tracing::warn!("saving settings: {e:#}");
+            self.notify(Notice { title: "Settings were not saved".into(), body: format!("{e:#}") }, ClickAction::None);
+            return;
+        }
+        let previous = std::mem::replace(&mut self.config, next);
+        if previous.hotkey.keys != self.config.hotkey.keys {
+            self.reregister_hotkey();
+        }
+        if previous.general.start_with_windows != self.config.general.start_with_windows {
+            self.sync_autostart();
+        }
+        if previous.general.clips_dir != self.config.general.clips_dir {
+            self.clips_dir_changed();
+        }
+        if recorder_settings_differ(&previous, &self.config) {
+            self.restart_recorder();
+        }
+        if let Some(window) = &self.window {
+            window.set_config(self.config.clone());
+        }
+        self.push_window_status();
+    }
+
+    fn clips_dir_changed(&mut self) {
+        let dir = self.clips_dir();
+        if let Some(recorder) = &self.recorder {
+            self.bridge.attach(recorder.handle(), dir.clone());
+        }
+        if let Some(library) = &self.library {
+            library.set_dir(dir);
+        }
+        self.clips_changed();
+    }
+
+    fn reregister_hotkey(&mut self) {
+        if self.hotkey_active {
+            hotkey::unregister(self.hwnd);
+            self.hotkey_active = false;
+        }
+        self.register_hotkey();
+    }
+
+    fn copy_token(&mut self) {
+        if let Err(e) = clipboard::set_text(self.hwnd, &self.config.server.token) {
+            tracing::warn!("copying token: {e:#}");
+            self.notify(Notice { title: "Token not copied".into(), body: format!("{e:#}") }, ClickAction::None);
+        }
+    }
+
+    fn install_plugin(&mut self) {
+        match plugin_install::install() {
+            Ok(path) => tracing::info!("opened Stream Deck plugin package {}", path.display()),
+            Err(e) => self.notify(
+                Notice { title: "Stream Deck plugin not installed".into(), body: format!("{e:#}") },
+                ClickAction::None,
+            ),
+        }
+    }
+}
+
+fn recorder_settings_differ(a: &Config, b: &Config) -> bool {
+    a.video != b.video || a.audio != b.audio || a.buffer != b.buffer
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_capture_settings_restart_the_recorder() {
+        let base = Config::default();
+        let mut hotkey_only = base.clone();
+        hotkey_only.hotkey.seconds = 30;
+        assert!(!recorder_settings_differ(&base, &hotkey_only));
+        let mut fps = base.clone();
+        fps.video.fps = 30;
+        assert!(recorder_settings_differ(&base, &fps));
+        let mut mic = base.clone();
+        mic.audio.microphone = true;
+        assert!(recorder_settings_differ(&base, &mic));
+        let mut buffer = base.clone();
+        buffer.buffer.minutes = 5;
+        assert!(recorder_settings_differ(&base, &buffer));
+    }
+}

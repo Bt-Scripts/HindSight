@@ -13,7 +13,7 @@ use windows::Win32::UI::Shell::{NIN_BALLOONUSERCLICK, NIN_SELECT, NINF_KEY};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, MSG,
     PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, TranslateMessage, WM_APP,
-    SetTimer, WM_CONTEXTMENU, WM_DESTROY, WM_HOTKEY, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
+    SetTimer, WM_CONTEXTMENU, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
 };
 use windows::core::{PCWSTR, w};
 
@@ -25,6 +25,7 @@ pub const WM_APP_WAKE: u32 = WM_APP + 3;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiEvent {
     TrayMenu { x: i32, y: i32 },
+    TrayOpen,
     BalloonClicked,
     TaskbarCreated,
     ThemeChanged,
@@ -144,9 +145,8 @@ fn tray_event(wparam: WPARAM, lparam: LPARAM) -> Option<UiEvent> {
     let x = (wparam.0 & 0xFFFF) as u16 as i16 as i32;
     let y = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
     match code {
-        c if c == WM_CONTEXTMENU || c == NIN_SELECT || c == (NIN_SELECT | NINF_KEY) => {
-            Some(UiEvent::TrayMenu { x, y })
-        }
+        c if c == WM_CONTEXTMENU => Some(UiEvent::TrayMenu { x, y }),
+        c if c == NIN_SELECT || c == (NIN_SELECT | NINF_KEY) || c == WM_LBUTTONDBLCLK => Some(UiEvent::TrayOpen),
         c if c == NIN_BALLOONUSERCLICK => Some(UiEvent::BalloonClicked),
         _ => None,
     }

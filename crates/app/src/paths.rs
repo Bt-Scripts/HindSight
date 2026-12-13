@@ -15,6 +15,7 @@ pub struct AppPaths {
     pub connection_file: PathBuf,
     pub logs_dir: PathBuf,
     pub buffer_dir: PathBuf,
+    pub thumbs_dir: PathBuf,
     pub default_clips_dir: PathBuf,
 }
 
@@ -29,6 +30,7 @@ impl AppPaths {
             config_dir,
             logs_dir: local_dir.join("logs"),
             buffer_dir: local_dir.join("buffer"),
+            thumbs_dir: local_dir.join("thumbs"),
             default_clips_dir: videos.join(APP_NAME),
         })
     }

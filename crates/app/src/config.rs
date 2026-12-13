@@ -245,6 +245,7 @@ pub fn load_or_create(path: &Path) -> Result<Loaded> {
     Ok(Loaded { config, warnings })
 }
 
+#[cfg(test)]
 pub fn update_file(path: &Path, change: impl FnOnce(&Config) -> Config) -> Result<Config> {
     let current = match std::fs::read_to_string(path) {
         Ok(text) => Config::parse(&text)?,
