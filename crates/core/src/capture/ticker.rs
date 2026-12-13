@@ -39,7 +39,7 @@ impl Ticker {
         frames: Sender<PacedFrame>,
     ) -> Result<Self, CaptureError> {
         let device = Arc::clone(&config.device);
-        let capture = MonitorCapture::primary(Arc::clone(&device), config.capture)?;
+        let capture = MonitorCapture::open(Arc::clone(&device), config.target, config.capture)?;
         let _ = shared.capture.set(Arc::clone(capture.shared()));
         let _ = shared.features.set(capture.features());
         let converter = Converter::new(Arc::clone(&device), config.converter_config())?;
@@ -90,7 +90,7 @@ impl Ticker {
     }
 
     fn check_capture(&self) -> Result<(), CaptureError> {
-        match self.capture.status() {
+        match self.capture.poll_source() {
             CaptureStatus::Running => Ok(()),
             CaptureStatus::CaptureClosed => {
                 self.shared.counters.set_status(PacerStatus::CaptureClosed);

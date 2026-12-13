@@ -4,13 +4,14 @@ use windows::Graphics::Capture::{
     GraphicsCaptureAccess, GraphicsCaptureAccessKind, GraphicsCaptureItem, GraphicsCaptureSession,
 };
 use windows::Security::Authorization::AppCapabilityAccess::AppCapabilityAccessStatus;
-use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+use windows::Win32::Foundation::{HWND, RPC_E_CHANGED_MODE};
 use windows::Win32::Graphics::Gdi::HMONITOR;
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 use windows::core::HSTRING;
 
 use super::error::CaptureError;
+use super::source::CaptureSource;
 
 const SESSION_TYPE: &str = "Windows.Graphics.Capture.GraphicsCaptureSession";
 const ACCESS_TYPE: &str = "Windows.Graphics.Capture.GraphicsCaptureAccess";
@@ -50,6 +51,21 @@ pub fn item_for_monitor(monitor: HMONITOR) -> Result<GraphicsCaptureItem, Captur
     unsafe { interop.CreateForMonitor(monitor) }.map_err(CaptureError::os(
         "IGraphicsCaptureItemInterop::CreateForMonitor",
     ))
+}
+
+pub fn item_for_window(hwnd: HWND) -> Result<GraphicsCaptureItem, CaptureError> {
+    let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
+        .map_err(CaptureError::os("IGraphicsCaptureItemInterop factory"))?;
+    unsafe { interop.CreateForWindow(hwnd) }.map_err(CaptureError::os(
+        "IGraphicsCaptureItemInterop::CreateForWindow",
+    ))
+}
+
+pub fn item_for_source(source: CaptureSource) -> Result<GraphicsCaptureItem, CaptureError> {
+    match source {
+        CaptureSource::Monitor(monitor) => item_for_monitor(monitor.hmonitor()),
+        CaptureSource::Window(window) => item_for_window(window.hwnd()),
+    }
 }
 
 pub fn request_borderless_access() -> Option<bool> {

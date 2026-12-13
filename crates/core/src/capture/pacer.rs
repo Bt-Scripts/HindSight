@@ -8,6 +8,7 @@ use super::clock::TICKS_PER_SECOND;
 use super::error::CaptureError;
 use super::monitor::{CaptureOptions, CaptureShared};
 use super::session::SessionFeatures;
+use super::source::CaptureSource;
 use super::stats::{PacerCounters, PacerStats, PacerStatus};
 use super::ticker::Ticker;
 use crate::gpu::{
@@ -33,6 +34,7 @@ pub struct PacerConfig {
     pub pool_size: usize,
     pub channel_capacity: usize,
     pub capture: CaptureOptions,
+    pub target: CaptureSource,
 }
 
 impl PacerConfig {
@@ -48,12 +50,18 @@ impl PacerConfig {
                 cursor: true,
                 min_update_interval: Some(half_period(DEFAULT_FPS)),
             },
+            target: CaptureSource::primary(),
         }
     }
 
     pub fn with_fps(mut self, fps: u32) -> Self {
         self.fps = fps;
         self.capture.min_update_interval = Some(half_period(fps));
+        self
+    }
+
+    pub fn with_target(mut self, target: CaptureSource) -> Self {
+        self.target = target;
         self
     }
 

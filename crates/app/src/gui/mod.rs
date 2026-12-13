@@ -1,5 +1,6 @@
 mod actions;
 mod anim;
+#[cfg(test)]
 mod fake_sources;
 mod folder;
 mod format;
@@ -22,7 +23,9 @@ mod widgets;
 mod win32;
 mod window;
 
-pub use fake_sources::FakeSources;
-pub use model::{ClipItem, ClipsBackend, LinkState, RecorderState, StatusModel, Thumb, UiCommand, VideoFactory, VideoSurface};
+pub use model::{
+    AppChoice, ClipItem, ClipsBackend, LinkState, RecorderState, ScreenChoice, SourcesBackend, StatusModel, Thumb,
+    UiCommand, VideoFactory, VideoSurface,
+};
 pub use state::WindowParams;
 pub use window::MainWindow;

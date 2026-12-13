@@ -5,7 +5,9 @@ mod monitor;
 mod pacer;
 mod schedule;
 mod session;
+mod source;
 mod stats;
+mod targets;
 mod ticker;
 mod timer;
 
@@ -18,5 +20,10 @@ pub use pacer::{
 };
 pub use schedule::{FrameChoice, FrameGrid, TickPlan, choose_frame, plan_tick, wake_time};
 pub use session::{SessionFeatures, init_winrt};
+pub use source::{CaptureSource, MonitorHandle, WindowHandle};
 pub use stats::{PacerStats, PacerStatus};
+pub use targets::{
+    CaptureTarget, ICON_SIZE, IconBitmap, MonitorInfo, Resolved, WindowInfo, display_name,
+    exe_matches, list_monitors, list_windows, monitor_name, resolve, target_label,
+};
 pub use timer::WaitableTimer;

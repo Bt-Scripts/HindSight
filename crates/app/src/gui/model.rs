@@ -69,7 +69,6 @@ pub trait VideoFactory {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecorderState {
     Recording,
-    #[cfg_attr(not(test), expect(dead_code))]
     Waiting,
     Paused,
     Stopped,

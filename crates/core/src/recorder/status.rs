@@ -26,11 +26,17 @@ pub struct RecorderStatus {
     pub audio_tracks: Vec<String>,
     pub audio_error: Option<String>,
     pub audio_dropped: u64,
+    pub target_label: String,
+    pub waiting: bool,
 }
 
 impl RecorderStatus {
     pub fn is_recording(&self) -> bool {
         self.state == RecorderState::Recording
+    }
+
+    pub fn waiting_for(&self) -> Option<&str> {
+        self.waiting.then_some(self.target_label.as_str())
     }
 
     pub fn status_info(&self) -> StatusInfo {
@@ -49,6 +55,7 @@ pub enum VideoPhase {
     Running,
     Restarting,
     Paused,
+    Waiting,
     Stopped,
 }
 
@@ -58,6 +65,7 @@ pub enum StateEvent {
     VideoLost,
     Paused,
     Resuming,
+    TargetMissing(String),
     Stopped,
     WriteFailed(String),
     WriteRecovered,
@@ -67,17 +75,34 @@ pub enum StateEvent {
 pub struct StateMachine {
     phase: VideoPhase,
     write_error: Option<String>,
+    target_name: Option<String>,
 }
 
 impl StateMachine {
     pub fn apply(&self, event: StateEvent) -> StateMachine {
         let phase = next_phase(self.phase, &event);
+        let target_name = match &event {
+            StateEvent::TargetMissing(name) => Some(name.clone()),
+            StateEvent::VideoRunning | StateEvent::Stopped => None,
+            _ => self.target_name.clone(),
+        };
         let write_error = match event {
             StateEvent::WriteFailed(message) => Some(message),
             StateEvent::WriteRecovered | StateEvent::Stopped => None,
             _ => self.write_error.clone(),
         };
-        StateMachine { phase, write_error }
+        StateMachine {
+            phase,
+            write_error,
+            target_name,
+        }
+    }
+
+    pub fn waiting_for(&self) -> Option<&str> {
+        match self.phase {
+            VideoPhase::Waiting => self.target_name.as_deref(),
+            _ => None,
+        }
     }
 
     #[cfg(test)]
@@ -93,6 +118,7 @@ impl StateMachine {
             (VideoPhase::Starting, None) => RecorderState::Starting,
             (VideoPhase::Running, None) => RecorderState::Recording,
             (VideoPhase::Restarting, None) => RecorderState::Restarting,
+            (VideoPhase::Waiting, None) => RecorderState::Starting,
         }
     }
 }
@@ -107,6 +133,8 @@ fn next_phase(current: VideoPhase, event: &StateEvent) -> VideoPhase {
         StateEvent::VideoLost => VideoPhase::Restarting,
         StateEvent::Paused => VideoPhase::Paused,
         StateEvent::Resuming => VideoPhase::Starting,
+        StateEvent::TargetMissing(_) if current == VideoPhase::Paused => VideoPhase::Paused,
+        StateEvent::TargetMissing(_) => VideoPhase::Waiting,
         StateEvent::Stopped => VideoPhase::Stopped,
         StateEvent::WriteFailed(_) | StateEvent::WriteRecovered => current,
     }
@@ -234,9 +262,88 @@ mod tests {
             audio_tracks: Vec::new(),
             audio_error: None,
             audio_dropped: 0,
+            target_label: "Game".into(),
+            waiting: false,
         };
         let info = status.status_info();
         assert!(info.paused && !info.recording);
         assert_eq!(info.buffer_seconds, 12);
+        assert_eq!(status.waiting_for(), None);
+        let waiting = RecorderStatus {
+            waiting: true,
+            ..status
+        };
+        assert_eq!(waiting.waiting_for(), Some("Game"));
+    }
+
+    #[test]
+    fn missing_target_waits_then_records_when_it_appears() {
+        let waiting = run(vec![StateEvent::TargetMissing("Game".into())]);
+        assert_eq!(waiting.phase(), VideoPhase::Waiting);
+        assert_eq!(waiting.waiting_for(), Some("Game"));
+        assert!(!waiting.state().eq(&RecorderState::Recording));
+        let recording = waiting.apply(StateEvent::VideoRunning);
+        assert_eq!(recording.state(), RecorderState::Recording);
+        assert_eq!(recording.waiting_for(), None);
+    }
+
+    #[test]
+    fn closed_window_returns_to_waiting() {
+        let machine = run(vec![
+            StateEvent::VideoRunning,
+            StateEvent::TargetMissing("Game".into()),
+        ]);
+        assert_eq!(machine.phase(), VideoPhase::Waiting);
+        assert_eq!(machine.waiting_for(), Some("Game"));
+    }
+
+    #[test]
+    fn pause_overrides_waiting_and_resume_can_wait_again() {
+        let paused = run(vec![
+            StateEvent::TargetMissing("Game".into()),
+            StateEvent::Paused,
+        ]);
+        assert_eq!(paused.state(), RecorderState::Paused);
+        assert_eq!(paused.waiting_for(), None);
+        assert_eq!(
+            paused
+                .apply(StateEvent::TargetMissing("Game".into()))
+                .state(),
+            RecorderState::Paused
+        );
+        let resumed = paused
+            .apply(StateEvent::Resuming)
+            .apply(StateEvent::TargetMissing("Game".into()));
+        assert_eq!(resumed.phase(), VideoPhase::Waiting);
+    }
+
+    #[test]
+    fn write_failure_shows_while_waiting() {
+        let machine = run(vec![
+            StateEvent::TargetMissing("Game".into()),
+            StateEvent::WriteFailed("Disk full".into()),
+        ]);
+        assert_eq!(machine.state(), RecorderState::Error("Disk full".into()));
+        assert_eq!(machine.waiting_for(), Some("Game"));
+    }
+
+    #[test]
+    fn rebuild_failure_after_waiting_restarts() {
+        let machine = run(vec![
+            StateEvent::TargetMissing("Game".into()),
+            StateEvent::VideoLost,
+        ]);
+        assert_eq!(machine.state(), RecorderState::Restarting);
+        assert_eq!(machine.waiting_for(), None);
+    }
+
+    #[test]
+    fn stop_while_waiting_is_terminal() {
+        let machine = run(vec![
+            StateEvent::TargetMissing("Game".into()),
+            StateEvent::Stopped,
+        ]);
+        assert_eq!(machine.phase(), VideoPhase::Stopped);
+        assert_eq!(machine.waiting_for(), None);
     }
 }

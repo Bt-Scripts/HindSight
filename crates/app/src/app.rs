@@ -117,6 +117,7 @@ impl App {
             microphone: self.config.audio.microphone,
             audio_kbps: self.config.audio.bitrate_kbps,
             buffer_minutes: self.config.buffer.minutes,
+            target: capture_target(&self.config.capture),
             ..RecorderConfig::new(self.paths.buffer_dir.clone())
         }
     }
@@ -399,6 +400,19 @@ impl Drop for App {
 
 fn item(id: u32, label: &str, checked: bool, enabled: bool, default: bool) -> MenuEntry {
     MenuEntry::Item { id, label: label.to_string(), checked, enabled, default }
+}
+
+fn capture_target(capture: &crate::config::Capture) -> hindsight_core::capture::CaptureTarget {
+    use crate::config::CaptureSource;
+    use hindsight_core::capture::CaptureTarget;
+    match capture.source {
+        CaptureSource::Primary => CaptureTarget::PrimaryMonitor,
+        CaptureSource::Monitor => CaptureTarget::Monitor { device: capture.monitor.clone() },
+        CaptureSource::Window => CaptureTarget::Window {
+            exe: capture.window_exe.clone(),
+            title: capture.window_title.clone(),
+        },
+    }
 }
 
 fn log_failure(what: &str, result: Result<()>) {

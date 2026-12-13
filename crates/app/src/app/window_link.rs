@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use super::{App, AppEvent, ClickAction, log_failure};
 use crate::config::{self, Capture, CaptureSource, Config, exe_stem};
-use crate::gui::{FakeSources, LinkState, MainWindow, RecorderState, StatusModel, UiCommand, WindowParams};
+use crate::gui::{LinkState, MainWindow, RecorderState, StatusModel, UiCommand, WindowParams};
 use crate::library_link::{ClipLibrary, PlayerFactory};
 use crate::notice::{self, Notice};
 use crate::{clipboard, hotkey, plugin_install, shell};
@@ -28,7 +28,7 @@ impl App {
         let params = WindowParams {
             video: Box::new(PlayerFactory),
             clips: library.clone(),
-            sources: Rc::new(FakeSources),
+            sources: Rc::new(crate::sources_link::SystemSources),
             config: self.config.clone(),
             default_clips_dir: self.paths.default_clips_dir.clone(),
             status: self.status_model(),
@@ -55,6 +55,7 @@ impl App {
                     CoreState::Recording => RecorderState::Recording,
                     CoreState::Paused => RecorderState::Paused,
                     CoreState::Error(_) => RecorderState::Error,
+                    CoreState::Starting if status.waiting => RecorderState::Waiting,
                     CoreState::Starting | CoreState::Restarting => RecorderState::Stopped,
                 };
                 (state, notice::sidebar_summary(&status, self.config.video.height, self.config.buffer.minutes))
@@ -62,11 +63,19 @@ impl App {
         };
         StatusModel {
             state,
-            target: target_label(&self.config.capture),
+            target: self.live_target_label(),
             summary,
             shortcut: self.config.hotkey.keys.clone(),
             stream_deck: LinkState::from_flags(self.server.is_some(), false),
         }
+    }
+
+    fn live_target_label(&self) -> String {
+        self.recorder
+            .as_ref()
+            .map(|r| r.status().target_label)
+            .filter(|label| !label.is_empty())
+            .unwrap_or_else(|| target_label(&self.config.capture))
     }
 
     pub(super) fn push_window_status(&self) {

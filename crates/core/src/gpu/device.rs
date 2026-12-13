@@ -1,5 +1,5 @@
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
-use windows::Win32::Foundation::{HMODULE, LUID, POINT};
+use windows::Win32::Foundation::{HMODULE, HWND, LUID, POINT};
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_10_1,
     D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
@@ -11,7 +11,10 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, DXGI_ERROR_NOT_FOUND, IDXGIAdapter1, IDXGIDevice, IDXGIFactory1,
 };
-use windows::Win32::Graphics::Gdi::{HMONITOR, MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
+use windows::Win32::Graphics::Gdi::{
+    HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint,
+    MonitorFromWindow,
+};
 use windows::Win32::System::WinRT::Direct3D11::CreateDirect3D11DeviceFromDXGIDevice;
 use windows::core::Interface;
 
@@ -44,10 +47,20 @@ impl Drop for DeviceLock<'_> {
 
 impl Device {
     pub fn for_primary_monitor() -> Result<Self, GpuError> {
-        let monitor = primary_monitor();
+        Self::for_monitor(primary_monitor())
+    }
+
+    pub fn for_monitor(monitor: HMONITOR) -> Result<Self, GpuError> {
         let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.ctx("CreateDXGIFactory1")?;
-        let adapter = adapter_for_monitor(&factory, monitor)?;
+        let adapter = match find_adapter(&factory, monitor)? {
+            Some(adapter) => adapter,
+            None => fallback_adapter(&factory)?,
+        };
         Self::on_adapter(adapter)
+    }
+
+    pub fn for_window(hwnd: HWND) -> Result<Self, GpuError> {
+        Self::for_monitor(unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) })
     }
 
     pub fn on_adapter(adapter: IDXGIAdapter1) -> Result<Self, GpuError> {
@@ -158,25 +171,34 @@ fn query_multithread(
     }
 }
 
-fn adapter_for_monitor(
+fn adapters(factory: &IDXGIFactory1) -> Result<Vec<IDXGIAdapter1>, GpuError> {
+    let mut found = Vec::new();
+    loop {
+        match unsafe { factory.EnumAdapters1(found.len() as u32) } {
+            Ok(adapter) => found.push(adapter),
+            Err(err) if err.code() == DXGI_ERROR_NOT_FOUND => return Ok(found),
+            Err(err) => return Err(GpuError::from_windows("EnumAdapters1", err)),
+        }
+    }
+}
+
+fn find_adapter(
     factory: &IDXGIFactory1,
     monitor: HMONITOR,
-) -> Result<IDXGIAdapter1, GpuError> {
-    let mut first = None;
-    let mut index = 0;
-    loop {
-        let adapter = match unsafe { factory.EnumAdapters1(index) } {
-            Ok(adapter) => adapter,
-            Err(err) if err.code() == DXGI_ERROR_NOT_FOUND => break,
-            Err(err) => return Err(GpuError::from_windows("EnumAdapters1", err)),
-        };
-        if adapter_drives(&adapter, monitor) {
-            return Ok(adapter);
-        }
-        first.get_or_insert(adapter);
-        index += 1;
+) -> Result<Option<IDXGIAdapter1>, GpuError> {
+    Ok(adapters(factory)?
+        .into_iter()
+        .find(|adapter| adapter_drives(adapter, monitor)))
+}
+
+fn fallback_adapter(factory: &IDXGIFactory1) -> Result<IDXGIAdapter1, GpuError> {
+    if let Some(adapter) = find_adapter(factory, primary_monitor())? {
+        return Ok(adapter);
     }
-    first.ok_or(GpuError::Missing("EnumAdapters1"))
+    adapters(factory)?
+        .into_iter()
+        .next()
+        .ok_or(GpuError::Missing("EnumAdapters1"))
 }
 
 fn adapter_drives(adapter: &IDXGIAdapter1, monitor: HMONITOR) -> bool {

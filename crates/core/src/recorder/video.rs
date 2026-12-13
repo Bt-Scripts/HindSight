@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, after, select};
 
@@ -10,7 +10,11 @@ use super::error::RecorderError;
 use super::pipeline::VideoPipeline;
 use super::shared::Shared;
 use super::status::StateEvent;
+use super::target::{Lookup, TARGET_POLL, lookup, waiting_name};
 use super::writer::WriterMsg;
+use crate::capture::{CaptureSource, CaptureTarget};
+
+const CLOSED_CHECK: Duration = Duration::from_millis(250);
 
 pub type Reply = Sender<Result<(), String>>;
 pub type Ready = Receiver<Result<(), RecorderError>>;
@@ -42,10 +46,10 @@ pub fn spawn(
                 commands,
                 backoff: Backoff::default(),
             };
-            match supervisor.build() {
-                Ok(pipeline) => {
+            match supervisor.start() {
+                Ok(mode) => {
                     let _ = ready_tx.send(Ok(()));
-                    supervisor.run(Mode::Running(pipeline));
+                    supervisor.run(mode);
                 }
                 Err(err) => {
                     let _ = ready_tx.send(Err(err));
@@ -75,9 +79,28 @@ impl Supervisor {
         }
     }
 
-    fn build(&mut self) -> Result<VideoPipeline, RecorderError> {
+    fn start(&mut self) -> Result<Mode, RecorderError> {
+        match lookup(&self.shared.config.target) {
+            Lookup::Found { source, label } => {
+                self.shared.set_target_label(label);
+                Ok(Mode::Running(self.build(source)?))
+            }
+            Lookup::Missing { name } => Ok(self.wait_for_target(name)),
+        }
+    }
+
+    fn wait_for_target(&mut self, name: String) -> Mode {
+        if self.shared.state.snapshot().waiting_for() != Some(name.as_str()) {
+            tracing::info!("waiting for {name} to open");
+            self.shared.set_target_label(name.clone());
+            self.shared.state.apply(StateEvent::TargetMissing(name));
+        }
+        Mode::Waiting(Instant::now() + TARGET_POLL)
+    }
+
+    fn build(&mut self, source: CaptureSource) -> Result<VideoPipeline, RecorderError> {
         let epoch = self.shared.epoch.load(Ordering::Acquire) + 1;
-        let (pipeline, label) = VideoPipeline::build(&self.shared.config, epoch)?;
+        let (pipeline, label) = VideoPipeline::build(&self.shared.config, source, epoch)?;
         tracing::info!("video pipeline up: epoch {epoch}, encoder {}", label.name);
         self.shared.epoch.store(epoch, Ordering::Release);
         self.shared.set_encoder(label);
@@ -110,24 +133,41 @@ impl Supervisor {
                     match pipeline.process(frame, &self.writer, counters) {
                         Ok(()) => {
                             counters.publish(&pipeline.pacer_stats());
-                            Some(Mode::Running(pipeline))
+                            Some(self.check_closed(pipeline))
                         }
                         Err(err) => Some(self.fail(pipeline, Some(err))),
                     }
                 }
                 Err(_) => Some(self.fail(pipeline, None)),
             },
+            default(CLOSED_CHECK) => Some(self.check_closed(pipeline)),
         }
+    }
+
+    fn check_closed(&mut self, pipeline: VideoPipeline) -> Mode {
+        if !pipeline.capture_closed() {
+            return Mode::Running(pipeline);
+        }
+        self.teardown(pipeline);
+        let target = &self.shared.config.target;
+        if matches!(target, CaptureTarget::Window { .. }) {
+            let name = waiting_name(target);
+            return self.wait_for_target(name);
+        }
+        let delay = self.backoff.next_delay();
+        tracing::warn!("capture item closed; rebuilding in {delay:?}");
+        self.shared.state.apply(StateEvent::VideoLost);
+        Mode::Waiting(Instant::now() + delay)
     }
 
     fn step_paused(&mut self) -> Option<Mode> {
         match self.commands.recv() {
             Ok(VideoCommand::Resume(reply)) => {
                 self.shared.state.apply(StateEvent::Resuming);
-                match self.build() {
-                    Ok(pipeline) => {
+                match self.start() {
+                    Ok(mode) => {
                         let _ = reply.send(Ok(()));
-                        Some(Mode::Running(pipeline))
+                        Some(mode)
                     }
                     Err(err) => {
                         let _ = reply.send(Err(err.to_string()));
@@ -164,10 +204,12 @@ impl Supervisor {
     }
 
     fn retry(&mut self) -> Mode {
-        match self.build() {
-            Ok(pipeline) => {
-                self.backoff.reset();
-                Mode::Running(pipeline)
+        match self.start() {
+            Ok(mode) => {
+                if matches!(mode, Mode::Running(_)) {
+                    self.backoff.reset();
+                }
+                mode
             }
             Err(err) => self.schedule_retry(&err),
         }

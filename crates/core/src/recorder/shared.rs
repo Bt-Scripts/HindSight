@@ -91,6 +91,7 @@ pub struct Shared {
     pub saves: AtomicUsize,
     running: AtomicBool,
     encoder: Mutex<EncoderLabel>,
+    target_label: Mutex<String>,
 }
 
 impl Shared {
@@ -112,6 +113,7 @@ impl Shared {
             saves: AtomicUsize::new(0),
             running: AtomicBool::new(true),
             encoder: Mutex::new(EncoderLabel::default()),
+            target_label: Mutex::new(String::new()),
         }
     }
 
@@ -131,8 +133,14 @@ impl Shared {
         *lock(&self.encoder) = label;
     }
 
+    pub fn set_target_label(&self, label: String) {
+        *lock(&self.target_label) = label;
+    }
+
     pub fn status(&self) -> RecorderStatus {
-        let state = self.state.snapshot().state();
+        let machine = self.state.snapshot();
+        let state = machine.state();
+        let waiting = machine.waiting_for().is_some();
         let (seconds, bytes) = {
             let buffer = self.buffer();
             (buffer.available_seconds(), buffer.bytes())
@@ -153,6 +161,8 @@ impl Shared {
             audio_tracks: self.audio_labels.clone(),
             audio_error: self.audio.error(),
             audio_dropped: self.audio.dropped(),
+            target_label: lock(&self.target_label).clone(),
+            waiting,
         }
     }
 }

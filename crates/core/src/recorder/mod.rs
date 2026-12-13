@@ -11,6 +11,7 @@ mod router_tests;
 mod save;
 mod shared;
 mod status;
+mod target;
 mod video;
 mod writer;
 

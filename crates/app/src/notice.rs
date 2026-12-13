@@ -52,6 +52,9 @@ pub fn save_succeeded(outcome: &SaveOutcome, requested: u32, bytes: Option<u64>)
 
 pub fn recorder_line(status: &RecorderStatus, height: u32) -> String {
     let buffered = clock(status.buffer_seconds_available.max(0.0) as u32);
+    if let Some(name) = status.waiting_for() {
+        return format!("Waiting for {name}");
+    }
     match &status.state {
         RecorderState::Starting => "Starting recorder".to_string(),
         RecorderState::Restarting => "Restarting recorder".to_string(),
@@ -66,6 +69,9 @@ pub fn recorder_line(status: &RecorderStatus, height: u32) -> String {
 }
 
 pub fn sidebar_summary(status: &RecorderStatus, height: u32, buffer_minutes: u32) -> String {
+    if status.waiting {
+        return "Recording starts when it opens".to_string();
+    }
     match &status.state {
         RecorderState::Starting => "Starting recorder".to_string(),
         RecorderState::Restarting => "Restarting recorder".to_string(),

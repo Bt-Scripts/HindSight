@@ -9,15 +9,17 @@ use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
 use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 use windows::Win32::System::WinRT::Direct3D11::IDirect3DDxgiInterfaceAccess;
+use windows::Win32::UI::WindowsAndMessaging::IsWindow;
 use windows::core::{IInspectable, Interface};
 
 use super::error::CaptureError;
 use super::latest::LatestFrame;
 use super::session::{
-    SessionFeatures, configure_session, ensure_supported, init_winrt, item_for_monitor,
+    SessionFeatures, configure_session, ensure_supported, init_winrt, item_for_source,
     request_borderless_access,
 };
-use crate::gpu::{Device, GpuError, WinContext, primary_monitor};
+use super::source::CaptureSource;
+use crate::gpu::{Device, GpuError, WinContext};
 
 const PIXEL_FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 const BUFFER_COUNT: i32 = 2;
@@ -133,14 +135,23 @@ pub struct MonitorCapture {
     frame_token: i64,
     closed_token: i64,
     features: SessionFeatures,
+    source: CaptureSource,
 }
 
 impl MonitorCapture {
     pub fn primary(device: Arc<Device>, options: CaptureOptions) -> Result<Self, CaptureError> {
+        Self::open(device, CaptureSource::primary(), options)
+    }
+
+    pub fn open(
+        device: Arc<Device>,
+        source: CaptureSource,
+        options: CaptureOptions,
+    ) -> Result<Self, CaptureError> {
         init_winrt()?;
         ensure_supported()?;
         let borderless_access = request_borderless_access();
-        let item = item_for_monitor(primary_monitor())?;
+        let item = item_for_source(source)?;
         let size = item
             .Size()
             .map_err(CaptureError::os("GraphicsCaptureItem::Size"))?;
@@ -173,6 +184,7 @@ impl MonitorCapture {
             frame_token,
             closed_token,
             features,
+            source,
         };
         capture.session.StartCapture().ctx("StartCapture")?;
         Ok(capture)
@@ -192,6 +204,15 @@ impl MonitorCapture {
 
     pub fn features(&self) -> SessionFeatures {
         self.features
+    }
+
+    pub fn poll_source(&self) -> CaptureStatus {
+        if let CaptureSource::Window(window) = self.source
+            && !unsafe { IsWindow(Some(window.hwnd())) }.as_bool()
+        {
+            self.shared.set_status(CaptureStatus::CaptureClosed);
+        }
+        self.shared.status()
     }
 }
 

@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use super::error::RecorderError;
 use crate::audio::SUPPORTED_BITRATES_KBPS;
 use crate::buffer::select::HUNDRED_NS_PER_SECOND;
+use crate::capture::CaptureTarget;
 use crate::encode::{EncoderPreference, EncoderSettings};
 
 pub const CHUNK_SECONDS: u32 = 2;
@@ -24,6 +25,7 @@ pub struct RecorderConfig {
     pub microphone: bool,
     pub audio_kbps: u32,
     pub buffer_minutes: u32,
+    pub target: CaptureTarget,
 }
 
 impl RecorderConfig {
@@ -40,6 +42,7 @@ impl RecorderConfig {
             microphone: false,
             audio_kbps: 160,
             buffer_minutes: 15,
+            target: CaptureTarget::PrimaryMonitor,
         }
     }
 
@@ -56,6 +59,11 @@ impl RecorderConfig {
                 "buffer_minutes {} is outside 1..={MAX_BUFFER_MINUTES}",
                 self.buffer_minutes
             ));
+        }
+        if let CaptureTarget::Window { exe, .. } = &self.target
+            && exe.trim().is_empty()
+        {
+            return invalid("window target has no executable name".into());
         }
         if (self.desktop_audio || self.microphone)
             && !SUPPORTED_BITRATES_KBPS.contains(&self.audio_kbps)
@@ -125,6 +133,7 @@ mod tests {
     #[test]
     fn defaults_validate() {
         assert!(config().validate().is_ok());
+        assert_eq!(config().target, CaptureTarget::PrimaryMonitor);
     }
 
     #[test]
@@ -145,6 +154,13 @@ mod tests {
             },
             RecorderConfig {
                 buffer_dir: PathBuf::new(),
+                ..config()
+            },
+            RecorderConfig {
+                target: CaptureTarget::Window {
+                    exe: " ".into(),
+                    title: "Game".into(),
+                },
                 ..config()
             },
         ];

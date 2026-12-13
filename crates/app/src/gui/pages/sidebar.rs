@@ -42,6 +42,10 @@ pub fn state_color(state: RecorderState) -> Color {
     }
 }
 
+pub fn can_save(state: RecorderState) -> bool {
+    matches!(state, RecorderState::Recording | RecorderState::Paused | RecorderState::Waiting)
+}
+
 pub fn is_running(state: RecorderState) -> bool {
     matches!(state, RecorderState::Recording | RecorderState::Paused)
 }
@@ -97,7 +101,7 @@ fn status_block(f: &mut Frame, r: Rect, status: &StatusModel) {
     f.c.text(&summary_line(status), TextStyle::Small, TEXT_MUTED, summary, Align::Left);
     let running = is_running(status.state);
     let save_y = summary.bottom() + f.px(12.0);
-    let save = Button::new("Save clip", Kind::Primary).hint(&status.shortcut).enabled(running);
+    let save = Button::new("Save clip", Kind::Primary).hint(&status.shortcut).enabled(can_save(status.state));
     widgets::button(f, Id::SaveClip, Rect::new(x, save_y, w, f.px(32.0)), &save);
     let pause_label = if status.state == RecorderState::Paused { "Resume" } else { "Pause" };
     let pause = Button::new(pause_label, Kind::Quiet).enabled(running);
@@ -127,6 +131,8 @@ mod tests {
         assert_eq!(summary_line(&waiting), "Recording starts when it opens");
         assert_eq!(state_color(RecorderState::Waiting), WARNING);
         assert!(!is_running(RecorderState::Waiting));
+        assert!(can_save(RecorderState::Waiting));
+        assert!(!can_save(RecorderState::Stopped));
     }
 
     #[test]

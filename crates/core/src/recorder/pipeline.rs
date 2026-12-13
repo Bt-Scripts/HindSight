@@ -9,7 +9,10 @@ use super::router::VideoSample;
 use super::shared::{EncoderLabel, VideoCounters};
 use super::writer::WriterMsg;
 use crate::buffer::index::VideoFormat;
-use crate::capture::{CaptureError, PacedFrame, Pacer, PacerConfig, PacerHandle, PacerStats};
+use crate::capture::{
+    CaptureError, CaptureSource, PacedFrame, Pacer, PacerConfig, PacerHandle, PacerStats,
+    PacerStatus,
+};
 use crate::encode::{EncodedFrame, VideoEncoder, create_encoder};
 use crate::gpu::Device;
 use crate::mp4::h264::annexb_to_avcc;
@@ -33,9 +36,10 @@ pub struct VideoPipeline {
 impl VideoPipeline {
     pub fn build(
         config: &RecorderConfig,
+        source: CaptureSource,
         epoch: u32,
     ) -> Result<(VideoPipeline, EncoderLabel), RecorderError> {
-        let device = Arc::new(Device::for_primary_monitor()?);
+        let device = Arc::new(device_for(source)?);
         let settings = config.encoder_settings();
         let encoder = create_encoder(
             device.d3d_device(),
@@ -47,7 +51,7 @@ impl VideoPipeline {
             name: encoder.name().to_string(),
             hardware: encoder.is_hardware(),
         };
-        let (pacer, frames) = Pacer::start(pacer_config(config, &device))?;
+        let (pacer, frames) = Pacer::start(pacer_config(config, &device).with_target(source))?;
         let pipeline = VideoPipeline {
             encoder: Some(encoder),
             in_flight: VecDeque::new(),
@@ -73,6 +77,12 @@ impl VideoPipeline {
             .as_ref()
             .map(PacerHandle::stats)
             .unwrap_or_default()
+    }
+
+    pub fn capture_closed(&self) -> bool {
+        self.pacer
+            .as_ref()
+            .is_some_and(|pacer| pacer.status() == PacerStatus::CaptureClosed)
     }
 
     pub fn process(
@@ -165,6 +175,14 @@ impl VideoPipeline {
             .filter(|d| *d > 0)
             .unwrap_or(self.frame_duration)
     }
+}
+
+fn device_for(source: CaptureSource) -> Result<Device, RecorderError> {
+    let device = match source {
+        CaptureSource::Monitor(monitor) => Device::for_monitor(monitor.hmonitor())?,
+        CaptureSource::Window(window) => Device::for_window(window.hwnd())?,
+    };
+    Ok(device)
 }
 
 fn pacer_config(config: &RecorderConfig, device: &Arc<Device>) -> PacerConfig {
