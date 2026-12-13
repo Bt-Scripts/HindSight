@@ -1,0 +1,9 @@
+*.md
+docs/
+target/
+node_modules/
+streamdeck-plugin/dist/
+streamdeck-plugin/*.sdPlugin/bin/
+streamdeck-plugin/*.sdPlugin/logs/
+*.streamDeckPlugin
+*.log
