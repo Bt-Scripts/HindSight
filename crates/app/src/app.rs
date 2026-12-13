@@ -102,7 +102,8 @@ impl App {
         let video = &self.config.video;
         let encoder = match video.encoder {
             EncoderChoice::Auto => EncoderPreference::Auto,
-            EncoderChoice::Nvenc | EncoderChoice::Hardware => EncoderPreference::Hardware,
+            EncoderChoice::Nvenc => EncoderPreference::Nvenc,
+            EncoderChoice::Hardware => EncoderPreference::Hardware,
             EncoderChoice::Software => EncoderPreference::Software,
         };
         RecorderConfig {

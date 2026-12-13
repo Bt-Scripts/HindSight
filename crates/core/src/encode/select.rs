@@ -5,6 +5,7 @@ use super::enumerate::{Candidate, hardware_candidates};
 use super::error::EncodeError;
 use super::hardware::HardwareEncoder;
 use super::mf::MfRuntime;
+use super::nvenc::{self, NvencEncoder};
 use super::settings::EncoderSettings;
 use super::software::SoftwareEncoder;
 use super::texture::black_texture;
@@ -19,21 +20,48 @@ pub fn create_encoder(
     preference: EncoderPreference,
 ) -> Result<Box<dyn VideoEncoder>, EncodeError> {
     settings.validate()?;
-    let runtime = MfRuntime::acquire()?;
     match preference {
-        EncoderPreference::Software => software(device, settings, runtime),
-        EncoderPreference::Hardware => hardware(device, adapter_luid, settings, &runtime),
-        EncoderPreference::Auto => match hardware(device, adapter_luid, settings, &runtime) {
+        EncoderPreference::Nvenc => direct_nvenc(device, settings),
+        EncoderPreference::Software => software(device, settings, MfRuntime::acquire()?),
+        EncoderPreference::Hardware => any_hardware(device, adapter_luid, settings),
+        EncoderPreference::Auto => match any_hardware(device, adapter_luid, settings) {
             Ok(encoder) => Ok(encoder),
             Err(err) if err.is_device_lost() => Err(err),
             Err(err) => {
                 tracing::warn!(
                     "hardware H.264 encoding unavailable ({err}); falling back to software"
                 );
-                software(device, settings, runtime)
+                software(device, settings, MfRuntime::acquire()?)
             }
         },
     }
+}
+
+fn any_hardware(
+    device: &ID3D11Device,
+    adapter_luid: LUID,
+    settings: &EncoderSettings,
+) -> Result<Box<dyn VideoEncoder>, EncodeError> {
+    if nvenc::is_nvidia_adapter(device) {
+        match direct_nvenc(device, settings) {
+            Ok(encoder) => return Ok(encoder),
+            Err(err) if err.is_device_lost() => return Err(err),
+            Err(err) => tracing::warn!(
+                "direct NVENC unavailable ({err}); trying Media Foundation hardware encoders"
+            ),
+        }
+    }
+    let runtime = MfRuntime::acquire()?;
+    hardware(device, adapter_luid, settings, &runtime)
+}
+
+fn direct_nvenc(
+    device: &ID3D11Device,
+    settings: &EncoderSettings,
+) -> Result<Box<dyn VideoEncoder>, EncodeError> {
+    let encoder = verified(device, settings, || NvencEncoder::create(device, settings))?;
+    tracing::info!("video encoder: {} (hardware)", encoder.name());
+    Ok(Box::new(encoder))
 }
 
 fn software(
@@ -83,10 +111,20 @@ fn try_candidate(
     settings: &EncoderSettings,
     runtime: &MfRuntime,
 ) -> Result<HardwareEncoder, EncodeError> {
-    let mut probe = HardwareEncoder::create(candidate, device, settings, runtime.clone())?;
+    verified(device, settings, || {
+        HardwareEncoder::create(candidate, device, settings, runtime.clone())
+    })
+}
+
+fn verified<E: VideoEncoder>(
+    device: &ID3D11Device,
+    settings: &EncoderSettings,
+    build: impl Fn() -> Result<E, EncodeError>,
+) -> Result<E, EncodeError> {
+    let mut probe = build()?;
     smoke_test(&mut probe, device, settings)?;
     drop(probe);
-    HardwareEncoder::create(candidate, device, settings, runtime.clone())
+    build()
 }
 
 fn smoke_test(

@@ -6,6 +6,7 @@ mod hardware;
 mod media_type;
 mod mf;
 pub mod nal;
+mod nvenc;
 mod select;
 mod settings;
 mod software;
@@ -24,6 +25,7 @@ pub enum EncoderPreference {
     #[default]
     Auto,
     Hardware,
+    Nvenc,
     Software,
 }
 

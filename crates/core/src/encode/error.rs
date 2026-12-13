@@ -35,6 +35,13 @@ pub enum EncodeError {
         #[source]
         source: windows::core::Error,
     },
+    #[error("NVENC {context} failed: {name} (status {status}){detail}")]
+    Nvenc {
+        context: &'static str,
+        status: u32,
+        name: &'static str,
+        detail: String,
+    },
     #[error("encoder timed out while {0}")]
     Timeout(&'static str),
     #[error("encoder produced no IDR frame during the start-up check")]

@@ -48,12 +48,14 @@ fn parse_args() -> Args {
         match arg.as_str() {
             "--software" => preference = EncoderPreference::Software,
             "--auto" => preference = EncoderPreference::Auto,
+            "--nvenc" => preference = EncoderPreference::Nvenc,
             "--out" => out = iter.next().map(PathBuf::from),
             other => eprintln!("ignoring unknown argument {other}"),
         }
     }
     let default_name = match preference {
         EncoderPreference::Software => "encode_probe_sw.h264",
+        EncoderPreference::Nvenc => "encode_probe_nvenc.h264",
         _ => "encode_probe_hw.h264",
     };
     Args {
