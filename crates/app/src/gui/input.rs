@@ -19,10 +19,14 @@ const VK_DOWN: u32 = 0x28;
 const VOLUME_STEP: f32 = 0.05;
 
 impl WindowState {
-    fn scroll_mut(&mut self, id: ScrollId) -> &mut Scroll {
+    fn scroll_mut(&mut self, id: ScrollId) -> Option<&mut Scroll> {
         match id {
-            ScrollId::Grid => &mut self.clips.scroll,
-            ScrollId::Settings => &mut self.settings.scroll,
+            ScrollId::Grid => Some(&mut self.clips.scroll),
+            ScrollId::Settings => Some(&mut self.settings.scroll),
+            ScrollId::Sources => match self.overlay.as_mut() {
+                Some(Overlay::Sources(popover)) => Some(&mut popover.scroll),
+                _ => None,
+            },
         }
     }
 
@@ -64,7 +68,11 @@ impl WindowState {
         }
         match hit.id {
             Id::Scrubber | Id::Volume => self.drag(hit.id, x, y),
-            Id::Scrollbar(id) => self.scroll_mut(id).begin_drag(y),
+            Id::Scrollbar(id) => {
+                if let Some(scroll) = self.scroll_mut(id) {
+                    scroll.begin_drag(y);
+                }
+            }
             _ => {}
         }
         self.invalidate();
@@ -82,7 +90,11 @@ impl WindowState {
                     player.seek_to(target);
                 }
             }
-            Id::Scrollbar(id) => self.scroll_mut(id).grab = None,
+            Id::Scrollbar(id) => {
+                if let Some(scroll) = self.scroll_mut(id) {
+                    scroll.grab = None;
+                }
+            }
             Id::Volume => {}
             _ => {
                 if self.input.hit_at(x, y).map(|h| h.id) == Some(pressed) {
@@ -119,7 +131,9 @@ impl WindowState {
                     return;
                 };
                 let track = scroll::track_rect(area, self.scale());
-                self.scroll_mut(sid).drag_to(y, track);
+                if let Some(scroll) = self.scroll_mut(sid) {
+                    scroll.drag_to(y, track);
+                }
             }
             _ => {}
         }
@@ -138,10 +152,15 @@ impl WindowState {
     }
 
     pub fn wheel(&mut self, delta: i16) {
+        let amount = f32::from(delta) / 120.0 * self.px(WHEEL_STEP);
+        if let Some(Overlay::Sources(popover)) = self.overlay.as_mut() {
+            popover.scroll.wheel(amount);
+            self.invalidate();
+            return;
+        }
         if self.overlay.is_some() {
             return;
         }
-        let amount = f32::from(delta) / 120.0 * self.px(WHEEL_STEP);
         match (self.page, self.player.is_some()) {
             (Page::Clips, false) => self.clips.scroll.wheel(amount),
             (Page::Settings, _) => self.settings.scroll.wheel(amount),
@@ -269,6 +288,8 @@ impl WindowState {
             }
             (Some(Overlay::Dialog(_)), Some(Id::DialogCancel)) => self.close_overlay(),
             (Some(Overlay::Dialog(_)), _) => self.activate(Id::DialogConfirm),
+            (Some(Overlay::Sources(_)), Some(id)) => self.activate(id),
+            (Some(Overlay::Sources(_)), None) => {}
             (None, _) => {}
         }
     }

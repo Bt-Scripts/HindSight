@@ -1,8 +1,8 @@
 use std::rc::Rc;
 
 use super::{App, AppEvent, ClickAction, log_failure};
-use crate::config::{self, Config};
-use crate::gui::{LinkState, MainWindow, RecorderState, StatusModel, UiCommand, WindowParams};
+use crate::config::{self, Capture, CaptureSource, Config, exe_stem};
+use crate::gui::{FakeSources, LinkState, MainWindow, RecorderState, StatusModel, UiCommand, WindowParams};
 use crate::library_link::{ClipLibrary, PlayerFactory};
 use crate::notice::{self, Notice};
 use crate::{clipboard, hotkey, plugin_install, shell};
@@ -28,6 +28,7 @@ impl App {
         let params = WindowParams {
             video: Box::new(PlayerFactory),
             clips: library.clone(),
+            sources: Rc::new(FakeSources),
             config: self.config.clone(),
             default_clips_dir: self.paths.default_clips_dir.clone(),
             status: self.status_model(),
@@ -61,6 +62,7 @@ impl App {
         };
         StatusModel {
             state,
+            target: target_label(&self.config.capture),
             summary,
             shortcut: self.config.hotkey.keys.clone(),
             stream_deck: LinkState::from_flags(self.server.is_some(), false),
@@ -94,7 +96,7 @@ impl App {
             UiCommand::OpenLogs => log_failure("opening logs", shell::open_path(&self.paths.logs_dir)),
             UiCommand::OpenClipsFolder => self.open_clips(),
             UiCommand::OpenSettingsFile => log_failure("opening settings", shell::open_in_editor(&self.paths.config_file)),
-            UiCommand::SettingsChanged(next) => self.apply_settings(next),
+            UiCommand::SettingsChanged(next) => self.apply_settings(*next),
             UiCommand::Closed => self.window_closed(),
         }
     }
@@ -181,7 +183,23 @@ impl App {
 }
 
 fn recorder_settings_differ(a: &Config, b: &Config) -> bool {
-    a.video != b.video || a.audio != b.audio || a.buffer != b.buffer
+    a.video != b.video || a.audio != b.audio || a.buffer != b.buffer || a.capture != b.capture
+}
+
+pub(super) fn target_label(capture: &Capture) -> String {
+    match capture.source {
+        CaptureSource::Primary => "Primary screen".to_string(),
+        CaptureSource::Monitor => capture.monitor.strip_prefix("\\\\.\\").unwrap_or(&capture.monitor).to_string(),
+        CaptureSource::Window => capitalized(exe_stem(&capture.window_exe)),
+    }
+}
+
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
 }
 
 #[cfg(test)]
@@ -203,5 +221,15 @@ mod tests {
         let mut buffer = base.clone();
         buffer.buffer.minutes = 5;
         assert!(recorder_settings_differ(&base, &buffer));
+        let source = Config { capture: Capture::window("valorant.exe", "VALORANT"), ..base.clone() };
+        assert!(recorder_settings_differ(&base, &source));
+    }
+
+    #[test]
+    fn target_label_follows_the_capture_source() {
+        assert_eq!(target_label(&Capture::primary()), "Primary screen");
+        assert_eq!(target_label(&Capture::monitor("\\\\.\\DISPLAY2")), "DISPLAY2");
+        assert_eq!(target_label(&Capture::window("valorant.exe", "VALORANT")), "Valorant");
+        assert_eq!(target_label(&Capture::window("RocketLeague.exe", "")), "RocketLeague");
     }
 }

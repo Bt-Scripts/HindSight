@@ -1,5 +1,6 @@
 use super::settings_controls::{control_width, draw_control};
 use super::settings_model::needs_restart;
+use super::source_model::{NOT_RUNNING, SourceView};
 use crate::config::Config;
 use crate::gui::format;
 use crate::gui::geom::Rect;
@@ -22,6 +23,7 @@ pub enum Control {
     Seg(Field),
     Switch(Field),
     Encoder,
+    Source,
     Shortcut,
     Folder,
     Deck,
@@ -36,6 +38,7 @@ impl Control {
         match self {
             Control::Seg(f) | Control::Switch(f) => Some(*f),
             Control::Encoder => Some(Field::Encoder),
+            Control::Source => Some(Field::Source),
             _ => None,
         }
     }
@@ -73,6 +76,8 @@ pub struct SettingsContext<'a> {
     pub status: &'a StatusModel,
     pub clips_dir: &'a str,
     pub encoder_open: bool,
+    pub source: &'a SourceView,
+    pub source_open: bool,
     pub version: &'a str,
 }
 
@@ -86,6 +91,7 @@ fn sections(config: &Config) -> Vec<Section> {
         Section {
             title: "Recording",
             rows: vec![
+                helped("Record", "What Hindsight captures".to_string(), Control::Source),
                 row("Resolution", Control::Seg(Field::Resolution)),
                 row("Frame rate", Control::Seg(Field::FrameRate)),
                 helped("Quality", quality, Control::Seg(Field::Quality)),
@@ -130,9 +136,14 @@ struct RowGeometry {
     main_h: f32,
     note_below: bool,
     note: bool,
+    sub: Option<&'static str>,
 }
 
-fn measure_row(f: &mut Frame, row: &Row, page: &SettingsPage, column_w: f32) -> RowGeometry {
+fn sub_line(row: &Row, ctx: &SettingsContext) -> Option<&'static str> {
+    (row.control == Control::Source && ctx.source.missing).then_some(NOT_RUNNING)
+}
+
+fn measure_row(f: &mut Frame, row: &Row, page: &SettingsPage, column_w: f32, ctx: &SettingsContext) -> RowGeometry {
     let label_h = if row.helper.is_some() { 36.0 } else { 20.0 };
     let main_h = f.px((label_h + 2.0 * ROW_PAD_Y).max(ROW_MIN_H));
     let note = row.control.field().is_some_and(|field| needs_restart(field) && page.note == Some(field));
@@ -140,12 +151,16 @@ fn measure_row(f: &mut Frame, row: &Row, page: &SettingsPage, column_w: f32) -> 
         let need = control_width(f, &row.control) + f.px(12.0) + f.c.text_width(RESTART_NOTE, TextStyle::Small);
         need > column_w
     };
-    RowGeometry { main_h, note_below, note }
+    RowGeometry { main_h, note_below, note, sub: sub_line(row, ctx) }
 }
 
 impl RowGeometry {
+    fn below_lines(&self) -> f32 {
+        f32::from(u8::from(self.note_below) + u8::from(self.sub.is_some()))
+    }
+
     fn height(&self, f: &Frame) -> f32 {
-        self.main_h + if self.note_below { f.px(NOTE_H) } else { 0.0 }
+        self.main_h + f.px(NOTE_H) * self.below_lines()
     }
 }
 
@@ -179,7 +194,7 @@ fn draw_section(f: &mut Frame, section: &Section, x: f32, y: f32, w: f32, ctx: &
     let card_y = y + label_h + f.px(8.0);
     let column_x = x + f.px(ROW_PAD_X + LABEL_COL_W + 16.0);
     let column_w = x + w - f.px(ROW_PAD_X) - column_x;
-    let rows: Vec<RowGeometry> = section.rows.iter().map(|row| measure_row(f, row, page, column_w)).collect();
+    let rows: Vec<RowGeometry> = section.rows.iter().map(|row| measure_row(f, row, page, column_w, ctx)).collect();
     let card_h: f32 = rows.iter().map(|g| g.height(f)).sum::<f32>() + 2.0 * f.c.line_w();
     f.c.outline(Rect::new(x, card_y, w, card_h), f.px(RADIUS_CARD), SURFACE, BORDER);
     let mut ry = card_y + f.c.line_w();
@@ -208,11 +223,16 @@ fn draw_row(f: &mut Frame, row: &Row, g: &RowGeometry, r: Rect, column_x: f32, c
     }
     let column_w = r.right() - f.px(ROW_PAD_X) - column_x;
     let right = draw_control(f, &row.control, column_x, cy, column_w, ctx, page);
+    let mut below_y = cy + f.px(18.0);
+    if let Some(sub) = g.sub {
+        f.c.text(sub, TextStyle::Small, TEXT_MUTED, Rect::new(column_x, below_y, column_w, f.px(18.0)), Align::Left);
+        below_y += f.px(NOTE_H);
+    }
     if !g.note {
         return;
     }
     let note_r = if g.note_below {
-        Rect::new(column_x, cy + f.px(18.0), column_w, f.px(18.0))
+        Rect::new(column_x, below_y, column_w, f.px(18.0))
     } else {
         let nx = right + f.px(12.0);
         Rect::new(nx, cy - f.px(9.0), (r.right() - f.px(ROW_PAD_X) - nx).max(0.0), f.px(18.0))
@@ -233,12 +253,22 @@ mod tests {
     #[test]
     fn helpers_show_estimates() {
         let all = sections(&Config::default());
-        assert_eq!(all[0].rows[2].helper.as_deref(), Some("About 1.7 GB per 15 minutes"));
+        assert_eq!(all[0].rows[3].helper.as_deref(), Some("About 1.7 GB per 15 minutes"));
         assert_eq!(all[1].rows[0].helper.as_deref(), Some("Uses about 1.9 GB of disk space"));
     }
 
     #[test]
+    fn record_row_comes_first() {
+        let all = sections(&Config::default());
+        let first = &all[0].rows[0];
+        assert_eq!(first.label, "Record");
+        assert_eq!(first.helper.as_deref(), Some("What Hindsight captures"));
+        assert_eq!(first.control, Control::Source);
+    }
+
+    #[test]
     fn restart_fields_map_from_controls() {
+        assert_eq!(Control::Source.field(), Some(Field::Source));
         assert_eq!(Control::Encoder.field(), Some(Field::Encoder));
         assert_eq!(Control::Logs.field(), None);
     }

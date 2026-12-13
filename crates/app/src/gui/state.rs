@@ -9,12 +9,13 @@ use super::anim::{AnimKey, Animator};
 use super::format::Today;
 use super::geom::Rect;
 use super::gfx::{Gfx, Rendered};
-use super::model::{ClipsBackend, StatusModel, UiCommand, VideoFactory};
+use super::model::{ClipsBackend, SourcesBackend, StatusModel, UiCommand, VideoFactory};
 use super::overlay::{self, Overlay};
 use super::pages::clips::{self, ClipsContext, ClipsPage};
 use super::pages::player::{self, Player};
 use super::pages::settings::{self, SettingsContext, SettingsPage};
 use super::pages::sidebar;
+use super::pages::source_model::{self, SourceLists};
 use super::tokens::{BG, SIDEBAR_W};
 use super::ui::{Frame, Id, Input, Page};
 use crate::config::Config;
@@ -30,6 +31,7 @@ pub const NOTE_MS: u32 = 4000;
 
 pub struct WindowParams {
     pub clips: Rc<dyn ClipsBackend>,
+    pub sources: Rc<dyn SourcesBackend>,
     pub video: Box<dyn VideoFactory>,
     pub config: Config,
     pub default_clips_dir: PathBuf,
@@ -63,6 +65,9 @@ pub struct WindowState {
     pub status: StatusModel,
     pub config: Config,
     pub backend: Rc<dyn ClipsBackend>,
+    pub sources: Rc<dyn SourcesBackend>,
+    pub source_lists: SourceLists,
+    pub quiet: bool,
     pub video: Box<dyn VideoFactory>,
     pub default_clips_dir: PathBuf,
     pub on_command: Box<dyn FnMut(UiCommand)>,
@@ -73,9 +78,10 @@ pub struct WindowState {
 }
 
 impl WindowState {
-    pub fn new(params: WindowParams, scale: f32) -> Result<Self> {
+    pub fn new(params: WindowParams, scale: f32, quiet: bool) -> Result<Self> {
         let mut clips = ClipsPage::new();
         clips.set_items(params.clips.list());
+        let source_lists = SourceLists { screens: params.sources.screens(), apps: params.sources.apps() };
         Ok(Self {
             hwnd: HWND::default(),
             attached: false,
@@ -92,6 +98,9 @@ impl WindowState {
             status: params.status,
             config: params.config,
             backend: params.clips,
+            sources: params.sources,
+            source_lists,
+            quiet,
             video: params.video,
             default_clips_dir: params.default_clips_dir,
             on_command: params.on_command,
@@ -158,6 +167,7 @@ impl WindowState {
         let owner = self.overlay.as_ref().and_then(Overlay::owner);
         let hide_video = self.overlay.is_some();
         let (width, height) = self.size;
+        let source = source_model::current(&self.config.capture, &self.source_lists);
         let Self { hwnd, gfx, anim, input, page, clips, player, settings, overlay, snack, status, config, backend, .. } = self;
         let rendered = gfx.render(*hwnd, width, height, BG, |c| {
             let mut f = Frame { c, input, anim };
@@ -180,13 +190,15 @@ impl WindowState {
                         status,
                         clips_dir: &clips_dir,
                         encoder_open: owner == Some(Id::Encoder),
+                        source: &source,
+                        source_open: owner == Some(Id::Source),
                         version,
                     };
                     settings::draw(&mut f, settings, content, &ctx);
                 }
             }
             draw_snack(&mut f, snack, content);
-            if let Some(active) = overlay.as_ref() {
+            if let Some(active) = overlay.as_mut() {
                 overlay::draw(&mut f, active, client);
             }
         });

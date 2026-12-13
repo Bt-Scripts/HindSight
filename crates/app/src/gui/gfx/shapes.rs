@@ -38,9 +38,11 @@ pub enum Icon {
     Trash,
     External,
     Check,
+    Screen,
+    App,
 }
 
-const ALL_ICONS: [Icon; 13] = [
+const ALL_ICONS: [Icon; 15] = [
     Icon::Clips,
     Icon::Settings,
     Icon::Folder,
@@ -54,6 +56,8 @@ const ALL_ICONS: [Icon; 13] = [
     Icon::Trash,
     Icon::External,
     Icon::Check,
+    Icon::Screen,
+    Icon::App,
 ];
 
 pub struct IconGeometry {
@@ -258,6 +262,15 @@ fn draw_icon(icon: Icon, pen: &mut Pen) {
             pen.segment(13.0, 3.0, 7.5, 8.5);
         }
         Icon::Check => pen.poly(&[(3.5, 8.5), (6.5, 11.5), (12.5, 4.5)], false, false),
+        Icon::Screen => {
+            pen.round_rect(1.75, 2.5, 12.5, 8.5, 1.5, false);
+            pen.segment(8.0, 11.0, 8.0, 13.25);
+            pen.segment(5.0, 13.25, 11.0, 13.25);
+        }
+        Icon::App => {
+            pen.round_rect(2.0, 2.5, 12.0, 11.0, 2.0, false);
+            pen.segment(2.0, 5.75, 14.0, 5.75);
+        }
     }
 }
 
@@ -274,6 +287,6 @@ mod tests {
 
     #[test]
     fn every_icon_has_a_definition() {
-        assert_eq!(ALL_ICONS.len(), 13);
+        assert_eq!(ALL_ICONS.len(), 15);
     }
 }

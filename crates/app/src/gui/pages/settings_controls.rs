@@ -1,5 +1,6 @@
 use super::settings::{Control, SettingsContext, SettingsPage};
 use super::settings_model::{encoder_label, labels, selected, switch_value};
+use super::source_picker;
 use crate::gui::format;
 use crate::gui::gfx::{Align, Icon, TextStyle};
 use crate::gui::geom::Rect;
@@ -9,7 +10,7 @@ use crate::gui::ui::{Frame, Id};
 use crate::gui::widgets::{self, Button, Kind};
 use crate::plugin_install;
 
-const ENCODER_W: f32 = 240.0;
+const ENCODER_W: f32 = 300.0;
 const PATH_MAX_W: f32 = 360.0;
 const GAP: f32 = 12.0;
 
@@ -17,7 +18,7 @@ pub fn control_width(f: &mut Frame, control: &Control) -> f32 {
     match control {
         Control::Seg(field) => widgets::segmented_width(f, labels(*field)),
         Control::Switch(_) => f.px(36.0),
-        Control::Encoder => f.px(ENCODER_W),
+        Control::Encoder | Control::Source => f.px(ENCODER_W),
         _ => 0.0,
     }
 }
@@ -32,6 +33,11 @@ pub fn draw_control(f: &mut Frame, control: &Control, x: f32, cy: f32, w: f32, c
         Control::Encoder => {
             let r = widgets::control_rect(f, x, cy, f.px(ENCODER_W));
             widgets::dropdown(f, Id::Encoder, r, encoder_label(ctx.config.video.encoder), ctx.encoder_open, BG);
+            r.right()
+        }
+        Control::Source => {
+            let r = widgets::control_rect(f, x, cy, f.px(ENCODER_W));
+            source_picker::button(f, r, ctx.source, ctx.source_open, BG);
             r.right()
         }
         Control::Shortcut => shortcut(f, x, cy, ctx, page),

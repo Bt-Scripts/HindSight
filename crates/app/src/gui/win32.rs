@@ -2,12 +2,14 @@ use anyhow::{Context, Result, bail};
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
-use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint};
+use windows::Win32::Graphics::Gdi::{
+    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, HICON, IDC_ARROW, IMAGE_ICON, LR_SHARED, LoadCursorW, LoadImageW, MINMAXINFO, RegisterClassExW,
+    GetCursorPos, HICON, MONITORINFOF_PRIMARY, IDC_ARROW, IMAGE_ICON, LR_SHARED, LoadCursorW, LoadImageW, MINMAXINFO, RegisterClassExW,
     WINDOW_EX_STYLE, WNDCLASSEXW, WNDPROC, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{BOOL, PCWSTR};
@@ -80,6 +82,45 @@ pub fn initial_frame(dpi: u32, scale: f32) -> RECT {
     let left = work.left + ((work.right - work.left) - w) / 2;
     let top = work.top + ((work.bottom - work.top) - h) / 2;
     RECT { left, top, right: left + w, bottom: top + h }
+}
+
+unsafe extern "system" fn collect_monitor(monitor: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
+    let list = data.0 as *mut Vec<HMONITOR>;
+    if let Some(list) = unsafe { list.as_mut() } {
+        list.push(monitor);
+    }
+    BOOL(1)
+}
+
+fn monitor_info(monitor: HMONITOR) -> Option<MONITORINFO> {
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool().then_some(info)
+}
+
+fn monitor_dpi(monitor: HMONITOR) -> u32 {
+    let (mut x, mut y) = (96u32, 96u32);
+    match unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y) } {
+        Ok(()) => x.max(96),
+        Err(_) => 96,
+    }
+}
+
+pub fn quiet_frame() -> Option<(u32, RECT)> {
+    let mut monitors: Vec<HMONITOR> = Vec::new();
+    unsafe {
+        let _ = EnumDisplayMonitors(None, None, Some(collect_monitor), LPARAM(&mut monitors as *mut Vec<HMONITOR> as isize));
+    }
+    let (monitor, info) = monitors
+        .into_iter()
+        .filter_map(|m| monitor_info(m).map(|info| (m, info)))
+        .find(|(_, info)| info.dwFlags & MONITORINFOF_PRIMARY == 0)?;
+    let dpi = monitor_dpi(monitor);
+    let scale = dpi as f32 / 96.0;
+    let (w, h) = frame_size(DEFAULT_W * scale, DEFAULT_H * scale, dpi);
+    let work = info.rcWork;
+    let w = w.min(work.right - work.left);
+    let h = h.min(work.bottom - work.top);
+    Some((dpi, RECT { left: work.left, top: work.top, right: work.left + w, bottom: work.top + h }))
 }
 
 pub fn apply_dark_frame(hwnd: HWND) {

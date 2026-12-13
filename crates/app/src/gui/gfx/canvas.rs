@@ -18,6 +18,8 @@ use crate::gui::model::Thumb;
 
 pub type BitmapCache = HashMap<PathBuf, Option<ID2D1Bitmap>>;
 
+pub const ICON_KEY_PREFIX: &str = "\u{1}icon:";
+
 pub struct Canvas<'a> {
     pub(super) rt: &'a ID2D1HwndRenderTarget,
     pub(super) brush: &'a ID2D1SolidColorBrush,
@@ -167,6 +169,11 @@ impl Canvas<'_> {
         };
         self.draw_cover(&bitmap, r, radius);
         true
+    }
+
+    pub fn app_icon(&mut self, key: &str, thumb: &Thumb, r: Rect) -> bool {
+        let path = PathBuf::from(format!("{ICON_KEY_PREFIX}{}", key.to_ascii_lowercase()));
+        self.thumbnail(&path, r, 0.0, || Some(thumb.clone()))
     }
 
     fn draw_cover(&self, bitmap: &ID2D1Bitmap, r: Rect, radius: f32) {

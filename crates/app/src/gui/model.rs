@@ -29,6 +29,27 @@ pub trait ClipsBackend {
     fn copy_file(&self, path: &Path) -> anyhow::Result<()>;
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScreenChoice {
+    pub device: String,
+    pub name: String,
+    pub detail: String,
+    pub primary: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppChoice {
+    pub exe: String,
+    pub title: String,
+    pub detail: String,
+    pub icon: Option<Thumb>,
+}
+
+pub trait SourcesBackend {
+    fn screens(&self) -> Vec<ScreenChoice>;
+    fn apps(&self) -> Vec<AppChoice>;
+}
+
 pub trait VideoSurface {
     fn set_bounds(&mut self, x: i32, y: i32, width: i32, height: i32);
     fn play(&mut self);
@@ -48,6 +69,8 @@ pub trait VideoFactory {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecorderState {
     Recording,
+    #[cfg_attr(not(test), expect(dead_code))]
+    Waiting,
     Paused,
     Stopped,
     Error,
@@ -73,6 +96,7 @@ impl LinkState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusModel {
     pub state: RecorderState,
+    pub target: String,
     pub summary: String,
     pub shortcut: String,
     pub stream_deck: LinkState,
@@ -87,7 +111,7 @@ pub enum UiCommand {
     OpenLogs,
     OpenClipsFolder,
     OpenSettingsFile,
-    SettingsChanged(Config),
+    SettingsChanged(Box<Config>),
     Closed,
 }
 

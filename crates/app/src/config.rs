@@ -3,6 +3,10 @@ use serde::{Deserialize, Serialize};
 use std::io::ErrorKind;
 use std::path::Path;
 
+mod capture;
+
+pub use capture::{Capture, CaptureSource, exe_stem};
+
 pub const AAC_BITRATES_KBPS: [u32; 4] = [96, 128, 160, 192];
 const TOKEN_BYTES: usize = 32;
 
@@ -15,6 +19,7 @@ pub struct Config {
     pub buffer: Buffer,
     pub hotkey: Hotkey,
     pub server: Server,
+    pub capture: Capture,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -165,6 +170,8 @@ impl Config {
         } else {
             self.server.port
         };
+        let (capture, capture_warning) = self.capture.sanitized();
+        warnings.extend(capture_warning);
         let config = Self {
             video: Video {
                 fps,
@@ -186,6 +193,7 @@ impl Config {
                 port,
                 ..self.server.clone()
             },
+            capture,
             ..self.clone()
         };
         (config, warnings)

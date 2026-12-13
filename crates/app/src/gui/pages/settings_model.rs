@@ -27,7 +27,7 @@ pub fn labels(field: Field) -> &'static [&'static str] {
         Field::Buffer => &["5 min", "10 min", "15 min", "20 min", "30 min"],
         Field::AudioQuality => &["128 kbps", "160 kbps", "192 kbps"],
         Field::ClipLength => &["30 s", "1 min", "2 min", "5 min"],
-        Field::Cursor | Field::Desktop | Field::Microphone | Field::StartWithWindows | Field::Encoder => &[],
+        Field::Cursor | Field::Desktop | Field::Microphone | Field::StartWithWindows | Field::Encoder | Field::Source => &[],
     }
 }
 
@@ -57,7 +57,7 @@ pub fn selected(config: &Config, field: Field) -> Option<usize> {
         Field::Buffer => nearest(&BUFFER_MINUTES, config.buffer.minutes),
         Field::AudioQuality => nearest(&AUDIO_KBPS, config.audio.bitrate_kbps),
         Field::ClipLength => nearest(&CLIP_SECONDS, config.hotkey.seconds),
-        Field::Cursor | Field::Desktop | Field::Microphone | Field::StartWithWindows | Field::Encoder => return None,
+        Field::Cursor | Field::Desktop | Field::Microphone | Field::StartWithWindows | Field::Encoder | Field::Source => return None,
     };
     Some(index)
 }
@@ -109,7 +109,7 @@ pub fn apply_seg(config: &Config, field: Field, index: usize, native: (u32, u32)
             },
             None => config.clone(),
         },
-        Field::Cursor | Field::Desktop | Field::Microphone | Field::StartWithWindows | Field::Encoder => config.clone(),
+        Field::Cursor | Field::Desktop | Field::Microphone | Field::StartWithWindows | Field::Encoder | Field::Source => config.clone(),
     }
 }
 
@@ -139,7 +139,10 @@ pub fn apply_clips_dir(config: &Config, dir: &str) -> Config {
 }
 
 pub fn needs_restart(field: Field) -> bool {
-    matches!(field, Field::Resolution | Field::FrameRate | Field::Quality | Field::Encoder | Field::Cursor | Field::Buffer)
+    matches!(
+        field,
+        Field::Resolution | Field::FrameRate | Field::Quality | Field::Encoder | Field::Cursor | Field::Buffer | Field::Source
+    )
 }
 
 fn with_video(config: &Config, video: Video) -> Config {
@@ -223,6 +226,7 @@ mod tests {
     fn restart_fields() {
         assert!(needs_restart(Field::Resolution));
         assert!(needs_restart(Field::Encoder));
+        assert!(needs_restart(Field::Source));
         assert!(!needs_restart(Field::Microphone));
         assert!(!needs_restart(Field::ClipLength));
     }

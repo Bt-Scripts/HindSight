@@ -13,6 +13,7 @@ pub enum Page {
 pub enum ScrollId {
     Grid,
     Settings,
+    Sources,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -28,6 +29,7 @@ pub enum Field {
     ClipLength,
     StartWithWindows,
     Encoder,
+    Source,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -51,6 +53,11 @@ pub enum Id {
     Seg(Field, u8),
     Switch(Field),
     Encoder,
+    Source,
+    SourceScreen(u8),
+    SourceApp(u8),
+    SourcesRefresh,
+    Popover,
     ShortcutChange,
     ShortcutCancel,
     PickFolder,

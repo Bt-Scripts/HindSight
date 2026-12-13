@@ -19,7 +19,7 @@ use windows::Win32::Graphics::Direct2D::{
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 
 use super::geom::Color;
-use canvas::{BitmapCache, d2_color};
+use canvas::{BitmapCache, ICON_KEY_PREFIX, d2_color};
 use shapes::Shapes;
 use text::TextSystem;
 
@@ -77,6 +77,12 @@ impl Gfx {
     pub fn forget_missing_thumbnails(&mut self) {
         if let Some(target) = &mut self.target {
             target.bitmaps.retain(|_, bitmap| bitmap.is_some());
+        }
+    }
+
+    pub fn forget_icons(&mut self) {
+        if let Some(target) = &mut self.target {
+            target.bitmaps.retain(|key, _| !key.to_string_lossy().starts_with(ICON_KEY_PREFIX));
         }
     }
 

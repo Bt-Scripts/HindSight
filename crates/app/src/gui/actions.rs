@@ -10,6 +10,7 @@ use super::pages::player::Player;
 use super::pages::settings_model::{
     ENCODERS, apply_clips_dir, apply_encoder, apply_seg, apply_switch, needs_restart,
 };
+use super::pages::source_model::SourceRow;
 use super::state::{Deferred, NOTE_MS, NOTE_TIMER, SNACK_MS, SNACK_TIMER, WindowState};
 use super::ui::{Field, Id, Page};
 use crate::config::Config;
@@ -42,6 +43,10 @@ impl WindowState {
                 self.change_config(next, Some(field));
             }
             Id::Encoder => self.open_encoder_menu(),
+            Id::Source => self.open_sources(),
+            Id::SourceScreen(index) => self.pick_source(SourceRow::Screen(usize::from(index))),
+            Id::SourceApp(index) => self.pick_source(SourceRow::App(usize::from(index))),
+            Id::SourcesRefresh => self.refresh_sources(),
             Id::ShortcutChange => {
                 self.settings.capturing = true;
                 self.settings.capture_hint = None;
@@ -60,13 +65,13 @@ impl WindowState {
             Id::OpenConfig => self.emit(UiCommand::OpenSettingsFile),
             Id::MenuItem(index) => self.run_menu(usize::from(index)),
             Id::Backdrop => {
-                if matches!(self.overlay, Some(Overlay::Menu(_))) {
+                if matches!(self.overlay, Some(Overlay::Menu(_) | Overlay::Sources(_))) {
                     self.close_overlay();
                 }
             }
             Id::DialogConfirm => self.run_dialog(),
             Id::DialogCancel => self.close_overlay(),
-            Id::Scrollbar(_) | Id::Scrubber | Id::Volume => {}
+            Id::Scrollbar(_) | Id::Scrubber | Id::Volume | Id::Popover => {}
         }
         self.invalidate();
     }
@@ -81,6 +86,9 @@ impl WindowState {
         self.close_overlay();
         self.close_player();
         self.end_capture();
+        if page == Page::Settings && self.page != Page::Settings {
+            self.reload_sources();
+        }
         self.page = page;
     }
 
@@ -256,7 +264,7 @@ impl WindowState {
             self.settings.note = Some(changed);
             self.one_shot(NOTE_TIMER, NOTE_MS);
         }
-        self.emit(UiCommand::SettingsChanged(next));
+        self.emit(UiCommand::SettingsChanged(Box::new(next)));
         self.invalidate();
     }
 

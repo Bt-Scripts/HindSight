@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use super::geom::Rect;
 use super::gfx::{Align, Icon, TextStyle};
 use super::pages::clips::SortMode;
+use super::sources_popover::{self, SourcesPopover};
 use super::tokens::{ACCENT, BORDER_STRONG, OVERLAY, RADIUS_CARD, SURFACE, SURFACE_ACTIVE, SURFACE_HOVER, TEXT, TEXT_MUTED};
 use super::ui::{Frame, Id};
 use super::widgets::{self, Button, Kind};
@@ -69,6 +70,7 @@ pub struct Dialog {
 pub enum Overlay {
     Menu(Menu),
     Dialog(Dialog),
+    Sources(SourcesPopover),
 }
 
 impl Overlay {
@@ -76,15 +78,17 @@ impl Overlay {
         match self {
             Overlay::Menu(menu) => menu.owner,
             Overlay::Dialog(_) => None,
+            Overlay::Sources(_) => Some(Id::Source),
         }
     }
 }
 
-pub fn draw(f: &mut Frame, overlay: &Overlay, client: Rect) {
+pub fn draw(f: &mut Frame, overlay: &mut Overlay, client: Rect) {
     f.input.begin_modal(client);
     match overlay {
         Overlay::Menu(menu) => draw_menu(f, menu, client),
         Overlay::Dialog(dialog) => draw_dialog(f, dialog, client),
+        Overlay::Sources(popover) => sources_popover::draw(f, popover, client),
     }
 }
 

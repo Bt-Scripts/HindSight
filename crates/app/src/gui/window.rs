@@ -7,7 +7,8 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, IsIconic, IsWindow,
-    SW_RESTORE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
+    HWND_BOTTOM, SW_RESTORE, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
     ShowWindow, WINDOW_EX_STYLE, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_PARENTNOTIFY,
     WM_RBUTTONUP, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_TIMER, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW,
@@ -15,13 +16,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{PCWSTR, w};
 
 use super::model::StatusModel;
-use super::win32::{apply_dark_frame, cursor_monitor_dpi, initial_frame, min_track, mods, point, register_class, track_leave};
+use super::win32::{
+    apply_dark_frame, cursor_monitor_dpi, initial_frame, min_track, mods, point, quiet_frame, register_class, track_leave,
+};
 use super::state::{Deferred, WindowParams, WindowState};
 use super::folder;
 use crate::config::Config;
 
 const CLASS_NAME: PCWSTR = w!("Hindsight.Window");
 const WM_MOUSELEAVE: u32 = 0x02A3;
+const NO_ACTIVATE_ENV: &str = "HINDSIGHT_TEST_NOACTIVATE";
 
 type Shared = RefCell<WindowState>;
 
@@ -33,12 +37,18 @@ pub struct MainWindow {
 impl MainWindow {
     pub fn open(params: WindowParams) -> Result<Self> {
         register_class(CLASS_NAME, Some(window_proc))?;
-        let dpi = cursor_monitor_dpi();
+        let quiet = std::env::var(NO_ACTIVATE_ENV).is_ok_and(|v| v == "1");
+        let (dpi, frame) = match quiet.then(quiet_frame).flatten() {
+            Some(placed) => placed,
+            None => {
+                let dpi = cursor_monitor_dpi();
+                (dpi, initial_frame(dpi, dpi as f32 / 96.0))
+            }
+        };
         let scale = dpi as f32 / 96.0;
-        let state = Rc::new(RefCell::new(WindowState::new(params, scale)?));
+        let state = Rc::new(RefCell::new(WindowState::new(params, scale, quiet)?));
         let raw = Rc::into_raw(Rc::clone(&state));
         let style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
-        let frame = initial_frame(dpi, scale);
         let created = unsafe {
             let instance = GetModuleHandleW(None).context("getting module handle")?;
             CreateWindowExW(
@@ -66,11 +76,12 @@ impl MainWindow {
             }
         };
         apply_dark_frame(hwnd);
-        unsafe {
-            let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
-            let _ = SetForegroundWindow(hwnd);
-        }
+        show(hwnd, quiet);
         Ok(Self { hwnd, state })
+    }
+
+    fn is_quiet(&self) -> bool {
+        self.state.try_borrow().is_ok_and(|s| s.quiet)
     }
 
     pub fn is_open(&self) -> bool {
@@ -79,6 +90,9 @@ impl MainWindow {
     }
 
     pub fn bring_to_front(&self) {
+        if self.is_quiet() {
+            return;
+        }
         unsafe {
             if IsIconic(self.hwnd).as_bool() {
                 let _ = ShowWindow(self.hwnd, SW_RESTORE);
@@ -126,6 +140,18 @@ impl Drop for MainWindow {
     }
 }
 
+fn show(hwnd: HWND, quiet: bool) {
+    unsafe {
+        if quiet {
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            let _ = SetWindowPos(hwnd, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        } else {
+            let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+}
+
 fn shared(hwnd: HWND) -> Option<&'static Shared> {
     let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const Shared;
     unsafe { ptr.as_ref() }
@@ -135,6 +161,10 @@ fn with_state<R>(hwnd: HWND, run: impl FnOnce(&mut WindowState) -> R) -> Option<
     let cell = shared(hwnd)?;
     let mut state = cell.try_borrow_mut().ok()?;
     Some(run(&mut state))
+}
+
+fn is_quiet(hwnd: HWND) -> bool {
+    with_state(hwnd, |s| s.quiet).unwrap_or(false)
 }
 
 fn run_deferred(hwnd: HWND) {
@@ -226,17 +256,21 @@ fn dispatch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         }
         WM_LBUTTONDOWN => {
             let (x, y) = point(lparam);
-            unsafe {
-                let _ = SetFocus(Some(hwnd));
-                SetCapture(hwnd);
+            if !is_quiet(hwnd) {
+                unsafe {
+                    let _ = SetFocus(Some(hwnd));
+                    SetCapture(hwnd);
+                }
             }
             with_state(hwnd, |s| s.mouse_down(x, y));
             LRESULT(0)
         }
         WM_LBUTTONUP => {
             let (x, y) = point(lparam);
-            unsafe {
-                let _ = ReleaseCapture();
+            if !is_quiet(hwnd) {
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
             }
             with_state(hwnd, |s| s.mouse_up(x, y));
             LRESULT(0)
