@@ -150,6 +150,8 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+ "tracing",
+ "tracing-subscriber",
  "tungstenite",
  "windows",
  "windows-core",

@@ -12,6 +12,10 @@ thiserror = "2.0.21"
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 crossbeam-channel = "0.5.17"
 windows-core = "0.101.0"
+tracing = "0.1.44"
+
+[dev-dependencies]
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std"] }
 
 [dependencies.windows]
 version = "0.101.0"
@@ -34,6 +38,7 @@ features = [
     "Win32_Security",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
+    "Win32_System_Ole",
     "Win32_System_Performance",
     "Win32_System_Threading",
     "Win32_System_Variant",
