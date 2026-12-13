@@ -152,6 +152,7 @@ dependencies = [
  "thiserror",
  "tungstenite",
  "windows",
+ "windows-core",
 ]
 
 [[package]]

@@ -1,4 +1,5 @@
 pub const APP_NAME: &str = "Hindsight";
+pub mod audio;
 pub mod buffer;
 pub mod capture;
 pub mod control;
