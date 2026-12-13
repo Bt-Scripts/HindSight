@@ -23,7 +23,7 @@ const RING_RADIUS: f32 = 0.36;
 const RING_HALF_STROKE: f32 = 0.075;
 const GAP_START_DEG: f32 = 95.0;
 const GAP_END_DEG: f32 = 160.0;
-const ARROW_HALF_BASE: f32 = 0.15;
+const ARROW_HALF_BASE: f32 = 0.13;
 const ARROW_APEX_DEG: f32 = 125.0;
 const DOT_RADIUS: f32 = 0.14;
 
