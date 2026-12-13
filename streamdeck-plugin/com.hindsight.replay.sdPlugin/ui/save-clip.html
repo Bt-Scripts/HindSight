@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<title>Save Clip</title>
+	<link rel="stylesheet" href="pi.css">
+	<script src="pi.js" defer></script>
+</head>
+<body>
+	<div class="row">
+		<span class="label" id="length-label">Clip length</span>
+		<div class="segmented" id="presets" role="radiogroup" aria-labelledby="length-label">
+			<button type="button" role="radio" aria-checked="false" data-minutes="1">1</button>
+			<button type="button" role="radio" aria-checked="false" data-minutes="3">3</button>
+			<button type="button" role="radio" aria-checked="false" data-minutes="5">5</button>
+			<button type="button" role="radio" aria-checked="false" data-minutes="10">10</button>
+			<button type="button" role="radio" aria-checked="false" data-minutes="15">15</button>
+		</div>
+	</div>
+	<div class="row">
+		<label class="label" for="minutes">Custom</label>
+		<div class="inline">
+			<input class="field short" id="minutes" type="number" min="1" max="60" step="1" inputmode="numeric">
+			<span class="unit">min (1 to 60)</span>
+		</div>
+	</div>
+
+	<h2 class="section">Connection</h2>
+	<div class="row">
+		<label class="label" for="port">Port</label>
+		<input class="field" id="port" type="text" inputmode="numeric" maxlength="5" autocomplete="off" spellcheck="false" placeholder="Automatic">
+	</div>
+	<div class="row">
+		<label class="label" for="token">Token</label>
+		<div class="inline">
+			<input class="field" id="token" type="password" autocomplete="off" spellcheck="false" placeholder="Automatic">
+			<button class="button" id="reveal" type="button" aria-pressed="false" aria-controls="token">Show</button>
+		</div>
+	</div>
+	<div class="row">
+		<span class="label"></span>
+		<p class="note">Leave empty to pair automatically with Hindsight on this PC.</p>
+	</div>
+</body>
+</html>

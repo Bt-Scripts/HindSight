@@ -1,0 +1,161 @@
+:root {
+	color-scheme: dark;
+	--plate: #17191e;
+	--surface: #22252b;
+	--border: #2e3238;
+	--text: #ecedee;
+	--muted: #8a8f98;
+	--accent: #e5484d;
+	--radius: 4px;
+	--gap: 8px;
+}
+
+* {
+	box-sizing: border-box;
+}
+
+html,
+body {
+	margin: 0;
+}
+
+body {
+	background: #2d2d2d;
+	color: var(--text);
+	font: 11px/1.45 "Segoe UI", system-ui, sans-serif;
+	padding: var(--gap) 12px 12px;
+}
+
+.row {
+	display: grid;
+	grid-template-columns: 76px minmax(0, 1fr);
+	column-gap: var(--gap);
+	align-items: center;
+	min-height: 28px;
+	margin-bottom: 4px;
+}
+
+.label {
+	color: var(--muted);
+	text-align: right;
+}
+
+.section {
+	margin: 14px 0 8px;
+	padding-top: 10px;
+	border-top: 1px solid var(--border);
+	color: var(--muted);
+	font-size: 11px;
+	font-weight: 600;
+	letter-spacing: 0.04em;
+	text-transform: uppercase;
+}
+
+.segmented {
+	display: grid;
+	grid-template-columns: repeat(5, 1fr);
+	background: var(--surface);
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+	overflow: hidden;
+}
+
+.segmented button {
+	height: 26px;
+	margin: 0;
+	padding: 0;
+	border: 0;
+	border-left: 1px solid var(--border);
+	border-radius: 0;
+	background: transparent;
+	color: var(--text);
+	font: inherit;
+	cursor: pointer;
+}
+
+.segmented button:first-child {
+	border-left: 0;
+}
+
+.segmented button:hover {
+	background: var(--plate);
+}
+
+.segmented button[aria-checked="true"] {
+	background: var(--accent);
+	color: #ffffff;
+}
+
+.inline {
+	display: flex;
+	align-items: center;
+	gap: var(--gap);
+	min-width: 0;
+}
+
+.unit {
+	color: var(--muted);
+	white-space: nowrap;
+}
+
+.field {
+	flex: 1 1 auto;
+	min-width: 0;
+	height: 26px;
+	padding: 0 8px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+	background: var(--surface);
+	color: var(--text);
+	font: inherit;
+	user-select: text;
+}
+
+.field.short {
+	flex: 0 0 64px;
+}
+
+.field::placeholder {
+	color: var(--muted);
+}
+
+.field:hover {
+	border-color: var(--muted);
+}
+
+.field:focus,
+.segmented button:focus-visible,
+.button:focus-visible {
+	outline: 1px solid var(--accent);
+	outline-offset: -1px;
+}
+
+.field:focus {
+	border-color: var(--accent);
+}
+
+.field[aria-invalid="true"] {
+	border-color: var(--accent);
+}
+
+.button {
+	flex: 0 0 auto;
+	width: 48px;
+	height: 26px;
+	padding: 0;
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+	background: var(--surface);
+	color: var(--text);
+	font: inherit;
+	cursor: pointer;
+}
+
+.button:hover {
+	border-color: var(--muted);
+}
+
+.note {
+	margin: 0;
+	color: var(--muted);
+}

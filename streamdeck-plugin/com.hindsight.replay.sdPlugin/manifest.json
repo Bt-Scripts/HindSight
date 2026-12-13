@@ -1,0 +1,43 @@
+{
+	"$schema": "https://schemas.elgato.com/streamdeck/plugins/manifest.json",
+	"UUID": "com.hindsight.replay",
+	"Name": "Hindsight",
+	"Version": "0.1.0.0",
+	"Author": "Hindsight",
+	"Description": "Save the last few minutes of your screen to a clip with one key press.",
+	"Category": "Hindsight",
+	"CategoryIcon": "imgs/plugin/category-icon",
+	"Icon": "imgs/plugin/marketplace",
+	"CodePath": "bin/plugin.js",
+	"SDKVersion": 3,
+	"Software": {
+		"MinimumVersion": "7.0"
+	},
+	"OS": [
+		{
+			"Platform": "windows",
+			"MinimumVersion": "10"
+		}
+	],
+	"Nodejs": {
+		"Version": "20"
+	},
+	"Actions": [
+		{
+			"UUID": "com.hindsight.replay.save-clip",
+			"Name": "Save Clip",
+			"Tooltip": "Save the last few minutes",
+			"Icon": "imgs/actions/save-clip/icon",
+			"PropertyInspectorPath": "ui/save-clip.html",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/actions/save-clip/key",
+					"TitleAlignment": "top"
+				}
+			]
+		}
+	]
+}

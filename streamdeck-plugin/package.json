@@ -1,0 +1,33 @@
+{
+	"name": "hindsight-streamdeck",
+	"version": "0.1.0",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"build": "rollup -c",
+		"watch": "rollup -c -w",
+		"typecheck": "tsc -p tsconfig.test.json --noEmit",
+		"test": "tsx --test --test-reporter=spec \"test/*.test.ts\"",
+		"validate": "streamdeck validate com.hindsight.replay.sdPlugin --no-update-check",
+		"pack": "streamdeck pack com.hindsight.replay.sdPlugin --output dist --force --no-update-check",
+		"icons": "tsx scripts/generate-icons.ts"
+	},
+	"dependencies": {
+		"@elgato/streamdeck": "^3.0.8",
+		"ws": "^8.23.2"
+	},
+	"devDependencies": {
+		"@elgato/cli": "^1.10.7",
+		"@rollup/plugin-commonjs": "^29.1.1",
+		"@rollup/plugin-node-resolve": "^15.3.1",
+		"@rollup/plugin-terser": "^1.1.0",
+		"@rollup/plugin-typescript": "^12.4.0",
+		"@tsconfig/node20": "^20.1.11",
+		"@types/node": "^20.19.43",
+		"@types/ws": "^8.18.2",
+		"rollup": "^4.70.2",
+		"tslib": "^2.9.1",
+		"tsx": "^4.23.16",
+		"typescript": "^5.9.3"
+	}
+}
