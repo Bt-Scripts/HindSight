@@ -43,6 +43,7 @@ pub struct ClipPlan {
     pub clip_start: i64,
     pub clip_end: i64,
     pub created_unix_secs: u64,
+    pub audio_names: Vec<String>,
 }
 
 impl ClipPlan {
@@ -76,11 +77,17 @@ impl ClipPlan {
             clip_start,
             clip_end,
             created_unix_secs: unix_now(),
+            audio_names: Vec::new(),
         })
     }
 
     pub fn duration_100ns(&self) -> i64 {
         self.clip_end - self.clip_start
+    }
+
+    pub fn with_audio_names(mut self, names: Vec<String>) -> ClipPlan {
+        self.audio_names = names;
+        self
     }
 
     pub fn with_created_unix_secs(mut self, secs: u64) -> ClipPlan {

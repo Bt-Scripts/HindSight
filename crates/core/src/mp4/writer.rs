@@ -68,8 +68,7 @@ fn stats(plan: &ClipPlan, layout: &Layout, head: &Head) -> ClipStats {
 
 fn write_partial(partial: &Path, head: &Head, layout: &Layout) -> Result<(), Mp4Error> {
     let mut file = File::create(partial).map_err(Mp4Error::io(partial))?;
-    write_container(&mut file, partial, head, layout)?;
-    file.sync_all().map_err(Mp4Error::io(partial))
+    write_container(&mut file, partial, head, layout)
 }
 
 pub fn write_container<W: Write>(

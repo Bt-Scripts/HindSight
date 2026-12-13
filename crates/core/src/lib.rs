@@ -6,3 +6,4 @@ pub mod control;
 pub mod encode;
 pub mod gpu;
 pub mod mp4;
+pub mod recorder;

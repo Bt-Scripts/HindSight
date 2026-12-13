@@ -125,7 +125,7 @@ fn mdia(plan: &ClipPlan, track: &TrackPlan, base: u64, wide: bool) -> Result<Vec
     );
     Ok(container(
         b"mdia",
-        &[mdhd(plan, track)?, hdlr(track.kind), minf],
+        &[mdhd(plan, track)?, hdlr(plan, track.kind), minf],
     ))
 }
 
@@ -138,7 +138,18 @@ fn mdhd(plan: &ClipPlan, track: &TrackPlan) -> Result<Vec<u8>, Mp4Error> {
     Ok(full_box(b"mdhd", 0, 0, &body.into_vec()))
 }
 
-fn hdlr(kind: TrackKind) -> Vec<u8> {
+fn hdlr_name(plan: &ClipPlan, kind: TrackKind) -> String {
+    match kind {
+        TrackKind::Audio(n) => plan
+            .audio_names
+            .get(n)
+            .cloned()
+            .unwrap_or_else(|| track_name(kind)),
+        TrackKind::Video => track_name(kind),
+    }
+}
+
+fn hdlr(plan: &ClipPlan, kind: TrackKind) -> Vec<u8> {
     let handler: &[u8; 4] = if kind == TrackKind::Video {
         b"vide"
     } else {
@@ -146,7 +157,7 @@ fn hdlr(kind: TrackKind) -> Vec<u8> {
     };
     let mut body = Be::new();
     body.u32(0).bytes(handler).zeros(12);
-    body.bytes(track_name(kind).as_bytes()).u8(0);
+    body.bytes(hdlr_name(plan, kind).as_bytes()).u8(0);
     full_box(b"hdlr", 0, 0, &body.into_vec())
 }
 
@@ -175,6 +186,16 @@ mod tests {
         assert_eq!(track_name(TrackKind::Audio(0)), "Desktop Audio");
         assert_eq!(track_name(TrackKind::Audio(1)), "Microphone");
         assert_eq!(track_name(TrackKind::Audio(2)), "Audio 3");
+    }
+
+    #[test]
+    fn audio_names_override_the_slot_default() {
+        let plan = crate::mp4::fixtures::empty_plan().with_audio_names(vec!["Microphone".into()]);
+        assert_eq!(hdlr_name(&plan, TrackKind::Audio(0)), "Microphone");
+        assert_eq!(hdlr_name(&plan, TrackKind::Audio(1)), "Microphone");
+        assert_eq!(hdlr_name(&plan, TrackKind::Video), "Hindsight Video");
+        let plain = crate::mp4::fixtures::empty_plan();
+        assert_eq!(hdlr_name(&plain, TrackKind::Audio(0)), "Desktop Audio");
     }
 
     #[test]
