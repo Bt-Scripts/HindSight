@@ -1,89 +1,79 @@
-use anyhow::{Context, Result, bail};
-use hindsight_core::control::{self, ServerConfig, ServerHandle};
-use std::path::{Path, PathBuf};
+use anyhow::{Context, Result};
+use hindsight_core::control::{self, ControlHandler, SaveFailure, SaveOutcome, ServerConfig, ServerHandle};
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver};
 use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::{HSTRING, PCWSTR, w};
 
 use crate::bridge::RecorderBridge;
-use crate::clipboard;
-use crate::config::Config;
+use crate::config::{self, Config, General};
+use crate::notice::{self, Notice};
 use crate::paths::AppPaths;
 use crate::ui::tray::{MenuEntry, Tray};
-use crate::ui::{self, UiEvent, theme};
+use crate::ui::{self, UiEvent, UiNotifier, theme};
+use crate::{autostart, clipboard, hotkey, shell};
 
-const CMD_OPEN_CLIPS: u32 = 100;
-const CMD_OPEN_SETTINGS: u32 = 101;
-const CMD_OPEN_LOGS: u32 = 102;
-const CMD_COPY_TOKEN: u32 = 103;
-const PORT_ATTEMPTS: u16 = 10;
+const CMD_SAVE: u32 = 100;
+const CMD_OPEN_CLIPS: u32 = 101;
+const CMD_OPEN_SETTINGS: u32 = 102;
+const CMD_OPEN_LOGS: u32 = 103;
+const CMD_COPY_TOKEN: u32 = 104;
+const CMD_AUTOSTART: u32 = 105;
 const CMD_QUIT: u32 = 199;
+const PORT_ATTEMPTS: u16 = 10;
+
+pub enum AppEvent {
+    SaveFinished {
+        requested: u32,
+        result: Result<SaveOutcome, SaveFailure>,
+    },
+}
+
+enum ClickAction {
+    None,
+    OpenClips,
+    Reveal(PathBuf),
+}
 
 pub struct App {
     paths: AppPaths,
     config: Config,
     hwnd: HWND,
     tray: Tray,
+    bridge: Arc<RecorderBridge>,
+    notifier: UiNotifier<AppEvent>,
+    events: Receiver<AppEvent>,
     server: Option<ServerHandle>,
+    hotkey_active: bool,
+    saving: bool,
+    click: ClickAction,
 }
 
 impl App {
     pub fn new(paths: AppPaths, config: Config, hwnd: HWND, warnings: &[String]) -> Result<Self> {
-        let tray = Tray::new(hwnd)?;
+        let (sender, events) = mpsc::channel();
         let mut app = Self {
+            tray: Tray::new(hwnd)?,
+            bridge: Arc::new(RecorderBridge::new(config.buffer.minutes)),
+            notifier: UiNotifier::new(hwnd, sender),
+            events,
             paths,
             config,
             hwnd,
-            tray,
             server: None,
+            hotkey_active: false,
+            saving: false,
+            click: ClickAction::None,
         };
         if let Some(first) = warnings.first() {
-            app.tray.notify("Check your settings", first);
+            app.notify(Notice { title: "Check your settings".into(), body: first.clone() }, ClickAction::None);
         }
         if app.config.server.enabled {
             app.start_server();
         }
+        app.register_hotkey();
+        app.sync_autostart();
         Ok(app)
-    }
-
-    fn start_server(&mut self) {
-        let config = ServerConfig {
-            port: self.config.server.port,
-            port_attempts: PORT_ATTEMPTS,
-            token: self.config.server.token.clone(),
-            app_version: env!("CARGO_PKG_VERSION").to_string(),
-        };
-        let bridge = Arc::new(RecorderBridge::new(self.config.buffer.minutes));
-        match control::start(config, bridge) {
-            Ok(handle) => {
-                let port = handle.port();
-                tracing::info!("control server listening on 127.0.0.1:{port}");
-                if let Err(e) = control::write_connection_file(&self.paths.connection_file, port, &self.config.server.token) {
-                    tracing::warn!("writing connection file: {e}");
-                }
-                self.server = Some(handle);
-            }
-            Err(e) => {
-                tracing::error!("control server failed: {e}");
-                self.tray.notify("Stream Deck link unavailable", &e.to_string());
-            }
-        }
-    }
-
-    fn link_label(&self) -> String {
-        match &self.server {
-            Some(server) => format!("Stream Deck link on port {}", server.port()),
-            None => "Stream Deck link off".to_string(),
-        }
-    }
-
-    fn copy_token(&self) {
-        match clipboard::set_text(self.hwnd, &self.config.server.token) {
-            Ok(()) => self.tray.notify("Token copied", "Paste it into the Hindsight Stream Deck key settings if pairing is not automatic."),
-            Err(e) => tracing::warn!("copying token: {e:#}"),
-        }
     }
 
     pub fn handle(&mut self, event: UiEvent) {
@@ -94,72 +84,212 @@ impl App {
                     self.run_command(command);
                 }
             }
-            UiEvent::BalloonClicked => self.open_clips(),
+            UiEvent::BalloonClicked => self.balloon_clicked(),
             UiEvent::TaskbarCreated => log_failure("re-adding tray icon", self.tray.add()),
             UiEvent::ThemeChanged => {
                 theme::apply_menu_theme();
                 log_failure("refreshing tray icon", self.tray.refresh_icons());
             }
-            UiEvent::AnotherInstance => self
-                .tray
-                .notify("Hindsight is already running", "Find it in the system tray."),
+            UiEvent::AnotherInstance => self.notify(
+                Notice { title: "Hindsight is already running".into(), body: "Find it in the system tray.".into() },
+                ClickAction::None,
+            ),
+            UiEvent::Hotkey(id) if id == hotkey::SAVE_HOTKEY_ID => self.request_save(self.config.hotkey.seconds),
+            UiEvent::Hotkey(_) => {}
+            UiEvent::Wake => self.drain_events(),
         }
     }
 
+    fn start_server(&mut self) {
+        let config = ServerConfig {
+            port: self.config.server.port,
+            port_attempts: PORT_ATTEMPTS,
+            token: self.config.server.token.clone(),
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
+        };
+        let handler: Arc<dyn ControlHandler> = self.bridge.clone();
+        match control::start(config, handler) {
+            Ok(handle) => {
+                let port = handle.port();
+                tracing::info!("control server listening on 127.0.0.1:{port}");
+                if let Err(e) = control::write_connection_file(&self.paths.connection_file, port, &self.config.server.token) {
+                    tracing::warn!("writing connection file: {e}");
+                }
+                self.server = Some(handle);
+            }
+            Err(e) => {
+                tracing::error!("control server failed: {e}");
+                self.notify(Notice { title: "Stream Deck link unavailable".into(), body: e.to_string() }, ClickAction::None);
+            }
+        }
+    }
+
+    fn register_hotkey(&mut self) {
+        let keys = self.config.hotkey.keys.clone();
+        let result = hotkey::parse(&keys).and_then(|shortcut| hotkey::register(self.hwnd, shortcut));
+        match result {
+            Ok(()) => {
+                self.hotkey_active = true;
+                tracing::info!("save shortcut {keys} registered");
+            }
+            Err(e) => {
+                tracing::warn!("save shortcut {keys}: {e:#}");
+                self.notify(Notice { title: format!("Shortcut {keys} unavailable"), body: format!("{e:#}") }, ClickAction::None);
+            }
+        }
+    }
+
+    fn sync_autostart(&self) {
+        log_failure("syncing start with Windows", autostart::set_enabled(self.config.general.start_with_windows));
+    }
+
     fn menu_entries(&self) -> Vec<MenuEntry> {
-        let version = env!("CARGO_PKG_VERSION");
+        let save_label = if self.hotkey_active {
+            format!("Save last {}\t{}", notice::duration_words(self.config.hotkey.seconds), self.config.hotkey.keys)
+        } else {
+            format!("Save last {}", notice::duration_words(self.config.hotkey.seconds))
+        };
         vec![
-            MenuEntry::Label(format!("Hindsight {version}")),
+            MenuEntry::Label(format!("Hindsight {}", env!("CARGO_PKG_VERSION"))),
             MenuEntry::Label("Recorder not running".to_string()),
             MenuEntry::Label(self.link_label()),
             MenuEntry::Separator,
-            MenuEntry::Item {
-                id: CMD_OPEN_CLIPS,
-                label: "Open clips folder".to_string(),
-                checked: false,
-                enabled: true,
-                default: true,
-            },
+            item(CMD_SAVE, &save_label, false, !self.saving, false),
+            item(CMD_OPEN_CLIPS, "Open clips folder", false, true, true),
+            MenuEntry::Separator,
+            item(CMD_COPY_TOKEN, "Copy Stream Deck token", false, self.server.is_some(), false),
+            item(CMD_AUTOSTART, "Start with Windows", self.config.general.start_with_windows, true, false),
             MenuEntry::action(CMD_OPEN_SETTINGS, "Settings file"),
-            MenuEntry::Item {
-                id: CMD_COPY_TOKEN,
-                label: "Copy Stream Deck token".to_string(),
-                checked: false,
-                enabled: self.server.is_some(),
-                default: false,
-            },
             MenuEntry::action(CMD_OPEN_LOGS, "Logs"),
             MenuEntry::Separator,
             MenuEntry::action(CMD_QUIT, "Quit Hindsight"),
         ]
     }
 
+    fn link_label(&self) -> String {
+        match &self.server {
+            Some(server) => format!("Stream Deck link on port {}", server.port()),
+            None => "Stream Deck link off".to_string(),
+        }
+    }
+
     fn run_command(&mut self, command: u32) {
         match command {
+            CMD_SAVE => self.request_save(self.config.hotkey.seconds),
             CMD_OPEN_CLIPS => self.open_clips(),
-            CMD_OPEN_SETTINGS => log_failure("opening settings", open_in_editor(&self.paths.config_file)),
-            CMD_OPEN_LOGS => log_failure("opening logs", open_path(&self.paths.logs_dir)),
+            CMD_OPEN_SETTINGS => log_failure("opening settings", shell::open_in_editor(&self.paths.config_file)),
+            CMD_OPEN_LOGS => log_failure("opening logs", shell::open_path(&self.paths.logs_dir)),
             CMD_COPY_TOKEN => self.copy_token(),
+            CMD_AUTOSTART => self.toggle_autostart(),
             CMD_QUIT => ui::quit(self.hwnd),
             _ => {}
         }
     }
 
-    fn clips_dir(&self) -> PathBuf {
-        self.paths.clips_dir(&self.config.general.clips_dir)
+    fn request_save(&mut self, seconds: u32) {
+        if self.saving {
+            return;
+        }
+        let bridge = Arc::clone(&self.bridge);
+        let notifier = self.notifier.clone();
+        let spawned = std::thread::Builder::new()
+            .name("save-request".into())
+            .spawn(move || {
+                let result = bridge.save_clip(seconds);
+                notifier.send(AppEvent::SaveFinished { requested: seconds, result });
+            });
+        match spawned {
+            Ok(_) => self.saving = true,
+            Err(e) => tracing::error!("starting save: {e}"),
+        }
+    }
+
+    fn drain_events(&mut self) {
+        while let Ok(event) = self.events.try_recv() {
+            match event {
+                AppEvent::SaveFinished { requested, result } => self.save_finished(requested, result),
+            }
+        }
+    }
+
+    fn save_finished(&mut self, requested: u32, result: Result<SaveOutcome, SaveFailure>) {
+        self.saving = false;
+        match result {
+            Ok(outcome) => {
+                tracing::info!("clip saved: {}", outcome.path.display());
+                let bytes = std::fs::metadata(&outcome.path).ok().map(|m| m.len());
+                let shown = notice::save_succeeded(&outcome, requested, bytes);
+                self.notify(shown, ClickAction::Reveal(outcome.path));
+            }
+            Err(failure) => {
+                tracing::warn!("save failed: {:?} {}", failure.code, failure.message);
+                self.notify(notice::save_failed(&failure), ClickAction::OpenClips);
+            }
+        }
+    }
+
+    fn copy_token(&mut self) {
+        match clipboard::set_text(self.hwnd, &self.config.server.token) {
+            Ok(()) => self.notify(
+                Notice {
+                    title: "Token copied".into(),
+                    body: "Paste it into the Hindsight key settings if pairing is not automatic.".into(),
+                },
+                ClickAction::None,
+            ),
+            Err(e) => tracing::warn!("copying token: {e:#}"),
+        }
+    }
+
+    fn toggle_autostart(&mut self) {
+        let enabled = !self.config.general.start_with_windows;
+        let result = autostart::set_enabled(enabled).and_then(|()| {
+            config::update_file(&self.paths.config_file, |c| Config {
+                general: General { start_with_windows: enabled, ..c.general.clone() },
+                ..c.clone()
+            })
+        });
+        match result {
+            Ok(_) => {
+                self.config = Config {
+                    general: General { start_with_windows: enabled, ..self.config.general.clone() },
+                    ..self.config.clone()
+                };
+            }
+            Err(e) => self.notify(
+                Notice { title: "Could not change start with Windows".into(), body: format!("{e:#}") },
+                ClickAction::None,
+            ),
+        }
+    }
+
+    fn notify(&mut self, shown: Notice, click: ClickAction) {
+        self.tray.notify(&shown.title, &shown.body);
+        self.click = click;
+    }
+
+    fn balloon_clicked(&self) {
+        match &self.click {
+            ClickAction::None => {}
+            ClickAction::OpenClips => self.open_clips(),
+            ClickAction::Reveal(path) => log_failure("showing clip", shell::reveal(path)),
+        }
     }
 
     fn open_clips(&self) {
-        let dir = self.clips_dir();
+        let dir = self.paths.clips_dir(&self.config.general.clips_dir);
         let result = std::fs::create_dir_all(&dir)
             .with_context(|| format!("creating {}", dir.display()))
-            .and_then(|()| open_path(&dir));
+            .and_then(|()| shell::open_path(&dir));
         log_failure("opening clips folder", result);
     }
 }
 
 impl Drop for App {
     fn drop(&mut self) {
+        if self.hotkey_active {
+            hotkey::unregister(self.hwnd);
+        }
         if let Some(server) = self.server.take() {
             server.stop();
             control::remove_connection_file(&self.paths.connection_file);
@@ -167,33 +297,12 @@ impl Drop for App {
     }
 }
 
+fn item(id: u32, label: &str, checked: bool, enabled: bool, default: bool) -> MenuEntry {
+    MenuEntry::Item { id, label: label.to_string(), checked, enabled, default }
+}
+
 fn log_failure(what: &str, result: Result<()>) {
     if let Err(e) = result {
         tracing::warn!("{what}: {e:#}");
-    }
-}
-
-fn shell_open(file: &HSTRING, params: PCWSTR) -> bool {
-    let result = unsafe { ShellExecuteW(None, w!("open"), file, params, PCWSTR::null(), SW_SHOWNORMAL) };
-    result.0 as isize > 32
-}
-
-fn open_path(path: &Path) -> Result<()> {
-    if shell_open(&HSTRING::from(path), PCWSTR::null()) {
-        Ok(())
-    } else {
-        bail!("shell could not open {}", path.display())
-    }
-}
-
-fn open_in_editor(path: &Path) -> Result<()> {
-    if open_path(path).is_ok() {
-        return Ok(());
-    }
-    let quoted = HSTRING::from(format!("\"{}\"", path.display()));
-    if shell_open(&HSTRING::from("notepad.exe"), PCWSTR(quoted.as_ptr())) {
-        Ok(())
-    } else {
-        bail!("could not open {} in an editor", path.display())
     }
 }

@@ -2,11 +2,15 @@
 
 mod app;
 mod art;
+mod autostart;
 mod bridge;
 mod clipboard;
 mod config;
+mod hotkey;
 mod logging;
+mod notice;
 mod paths;
+mod shell;
 mod single_instance;
 mod ui;
 

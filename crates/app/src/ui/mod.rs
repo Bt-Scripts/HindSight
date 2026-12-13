@@ -6,19 +6,21 @@ use anyhow::{Context, Result, bail};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::Sender;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{NIN_BALLOONUSERCLICK, NIN_SELECT, NINF_KEY};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, MSG,
-    PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, TranslateMessage, WM_APP,
-    WM_CONTEXTMENU, WM_DESTROY, WM_SETTINGCHANGE, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
+    PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, TranslateMessage, WM_APP,
+    WM_CONTEXTMENU, WM_DESTROY, WM_HOTKEY, WM_SETTINGCHANGE, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
 };
 use windows::core::{PCWSTR, w};
 
 pub const CLASS_NAME: PCWSTR = w!("Hindsight.Main");
 pub const WM_APP_TRAY: u32 = WM_APP + 1;
 pub const WM_APP_ANOTHER_INSTANCE: u32 = WM_APP + 2;
+pub const WM_APP_WAKE: u32 = WM_APP + 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiEvent {
@@ -27,6 +29,40 @@ pub enum UiEvent {
     TaskbarCreated,
     ThemeChanged,
     AnotherInstance,
+    Hotkey(i32),
+    Wake,
+}
+
+pub struct UiNotifier<T> {
+    hwnd: isize,
+    sender: Sender<T>,
+}
+
+impl<T> Clone for UiNotifier<T> {
+    fn clone(&self) -> Self {
+        Self {
+            hwnd: self.hwnd,
+            sender: self.sender.clone(),
+        }
+    }
+}
+
+impl<T> UiNotifier<T> {
+    pub fn new(hwnd: HWND, sender: Sender<T>) -> Self {
+        Self {
+            hwnd: hwnd.0 as isize,
+            sender,
+        }
+    }
+
+    pub fn send(&self, event: T) {
+        if self.sender.send(event).is_ok() {
+            let hwnd = HWND(self.hwnd as *mut core::ffi::c_void);
+            unsafe {
+                let _ = PostMessageW(Some(hwnd), WM_APP_WAKE, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
 }
 
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
@@ -125,6 +161,14 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
         }
         WM_APP_ANOTHER_INSTANCE => {
             push(UiEvent::AnotherInstance);
+            LRESULT(0)
+        }
+        WM_APP_WAKE => {
+            push(UiEvent::Wake);
+            LRESULT(0)
+        }
+        WM_HOTKEY => {
+            push(UiEvent::Hotkey(wparam.0 as i32));
             LRESULT(0)
         }
         WM_SETTINGCHANGE => {

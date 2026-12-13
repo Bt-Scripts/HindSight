@@ -1,0 +1,121 @@
+use hindsight_core::control::{ErrorCode, SaveFailure, SaveOutcome};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    pub title: String,
+    pub body: String,
+}
+
+pub fn clock(seconds: u32) -> String {
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+pub fn duration_words(seconds: u32) -> String {
+    match (seconds / 60, seconds % 60) {
+        (0, s) => format!("{s} seconds"),
+        (1, 0) => "minute".to_string(),
+        (m, 0) => format!("{m} minutes"),
+        _ => clock(seconds),
+    }
+}
+
+pub fn size(bytes: u64) -> String {
+    const MB: f64 = 1_000_000.0;
+    const GB: f64 = 1_000_000_000.0;
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.2} GB", b / GB)
+    } else {
+        format!("{:.0} MB", (b / MB).max(1.0))
+    }
+}
+
+pub fn save_succeeded(outcome: &SaveOutcome, requested: u32, bytes: Option<u64>) -> Notice {
+    let name = outcome
+        .path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut body = match bytes {
+        Some(b) => format!("{name} \u{00B7} {}", size(b)),
+        None => name,
+    };
+    if outcome.truncated && outcome.seconds < requested {
+        body.push_str(&format!("\nOnly {} was recorded so far.", clock(outcome.seconds)));
+    }
+    Notice {
+        title: format!("Clip saved \u{00B7} {}", clock(outcome.seconds)),
+        body,
+    }
+}
+
+pub fn save_failed(failure: &SaveFailure) -> Notice {
+    let title = match failure.code {
+        ErrorCode::NotRecording => "Nothing to save yet",
+        ErrorCode::DiskFull => "Save failed: disk full",
+        ErrorCode::Busy => "Already saving",
+        _ => "Save failed",
+    };
+    Notice {
+        title: title.to_string(),
+        body: failure.message.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn outcome(seconds: u32, truncated: bool) -> SaveOutcome {
+        SaveOutcome {
+            path: PathBuf::from(r"C:\Clips\Hindsight 2026-12-13 17-42-10 (15m).mp4"),
+            seconds,
+            truncated,
+        }
+    }
+
+    #[test]
+    fn clock_formats_minutes_and_seconds() {
+        assert_eq!(clock(900), "15:00");
+        assert_eq!(clock(65), "1:05");
+        assert_eq!(clock(0), "0:00");
+    }
+
+    #[test]
+    fn duration_words_reads_naturally() {
+        assert_eq!(duration_words(120), "2 minutes");
+        assert_eq!(duration_words(60), "minute");
+        assert_eq!(duration_words(30), "30 seconds");
+        assert_eq!(duration_words(90), "1:30");
+    }
+
+    #[test]
+    fn size_uses_mb_then_gb() {
+        assert_eq!(size(1_720_000_000), "1.72 GB");
+        assert_eq!(size(240_000_000), "240 MB");
+        assert_eq!(size(10), "1 MB");
+    }
+
+    #[test]
+    fn success_notice_names_file_and_size() {
+        let n = save_succeeded(&outcome(900, false), 900, Some(1_720_000_000));
+        assert_eq!(n.title, "Clip saved \u{00B7} 15:00");
+        assert_eq!(n.body, "Hindsight 2026-12-13 17-42-10 (15m).mp4 \u{00B7} 1.72 GB");
+    }
+
+    #[test]
+    fn truncated_notice_explains_shorter_clip() {
+        let n = save_succeeded(&outcome(192, true), 900, None);
+        assert!(n.body.ends_with("Only 3:12 was recorded so far."));
+    }
+
+    #[test]
+    fn failure_titles_follow_code() {
+        let f = SaveFailure {
+            code: ErrorCode::NotRecording,
+            message: "x".into(),
+        };
+        assert_eq!(save_failed(&f).title, "Nothing to save yet");
+    }
+}

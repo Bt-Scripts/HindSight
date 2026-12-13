@@ -245,6 +245,17 @@ pub fn load_or_create(path: &Path) -> Result<Loaded> {
     Ok(Loaded { config, warnings })
 }
 
+pub fn update_file(path: &Path, change: impl FnOnce(&Config) -> Config) -> Result<Config> {
+    let current = match std::fs::read_to_string(path) {
+        Ok(text) => Config::parse(&text)?,
+        Err(e) if e.kind() == ErrorKind::NotFound => Config::default(),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+    };
+    let next = change(&current);
+    save(path, &next)?;
+    Ok(next)
+}
+
 pub fn save(path: &Path, config: &Config) -> Result<()> {
     let text = config.to_toml()?;
     let tmp = path.with_extension("toml.tmp");
@@ -325,6 +336,21 @@ mod tests {
         assert_eq!(loaded.config.server.token.len(), 64);
         let reread = Config::parse(&std::fs::read_to_string(&path).expect("read")).expect("parse");
         assert_eq!(reread.server.token, loaded.config.server.token);
+    }
+
+    #[test]
+    fn update_file_changes_one_field_and_keeps_others() {
+        let path = temp_file("update");
+        std::fs::write(&path, "[video]\nfps = 30\n").expect("write");
+        let next = update_file(&path, |c| Config {
+            general: General { start_with_windows: true, ..c.general.clone() },
+            ..c.clone()
+        })
+        .expect("update");
+        assert!(next.general.start_with_windows);
+        let reread = Config::parse(&std::fs::read_to_string(&path).expect("read")).expect("parse");
+        assert_eq!(reread.video.fps, 30);
+        assert!(reread.general.start_with_windows);
     }
 
     #[test]
