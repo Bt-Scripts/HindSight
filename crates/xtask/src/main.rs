@@ -21,8 +21,9 @@ fn main() -> Result<()> {
     match command.as_str() {
         "check-comments" => check_comments(),
         "check-deps" => check_deps(),
+        "dist" => dist(),
         _ => {
-            eprintln!("usage: cargo xtask <check-comments|check-deps>");
+            eprintln!("usage: cargo xtask <check-comments|check-deps|dist>");
             bail!("unknown command {command:?}")
         }
     }
@@ -71,6 +72,45 @@ fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
         } else if name != "package-lock.json" {
             out.push(path);
         }
+    }
+    Ok(())
+}
+
+fn dist() -> Result<()> {
+    let root = repo_root();
+    let plugin_dir = root.join("streamdeck-plugin");
+    let plugin_version = format!("{}.0", env!("CARGO_PKG_VERSION"));
+    run(&plugin_dir, "npm.cmd", &["ci"])?;
+    run(&plugin_dir, "npm.cmd", &["run", "build"])?;
+    run(&plugin_dir, "npm.cmd", &["test"])?;
+    run(
+        &plugin_dir,
+        "npx.cmd",
+        &[
+            "streamdeck",
+            "pack",
+            "com.hindsight.replay.sdPlugin",
+            "--output",
+            "dist",
+            "--force",
+            "--no-update-check",
+            "--version",
+            &plugin_version,
+        ],
+    )?;
+    run(&root, "cargo", &["build", "--release", "--package", "hindsight"])?;
+    check_deps()
+}
+
+fn run(dir: &Path, program: &str, args: &[&str]) -> Result<()> {
+    println!("> {program} {}", args.join(" "));
+    let status = Command::new(program)
+        .args(args)
+        .current_dir(dir)
+        .status()
+        .with_context(|| format!("starting {program}"))?;
+    if !status.success() {
+        bail!("{program} {} failed with {status}", args.join(" "));
     }
     Ok(())
 }

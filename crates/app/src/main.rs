@@ -10,6 +10,7 @@ mod hotkey;
 mod logging;
 mod notice;
 mod paths;
+mod plugin_install;
 mod shell;
 mod single_instance;
 mod ui;

@@ -5,6 +5,7 @@ mod art;
 use std::path::{Path, PathBuf};
 
 const ICON_SIZES: &[u32] = &[16, 20, 24, 32, 40, 48, 64];
+const PLUGIN_PACKAGE: &str = "../../streamdeck-plugin/dist/com.hindsight.replay.streamDeckPlugin";
 
 fn main() {
     println!("cargo:rerun-if-changed=src/art.rs");
@@ -14,6 +15,7 @@ fn main() {
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR is set by cargo"));
     let icon_path = out_dir.join("hindsight.ico");
     write_ico(&icon_path).expect("writing app icon");
+    write_assets(&out_dir).expect("writing embedded assets");
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let manifest = std::fs::read_to_string("assets/app.manifest").expect("reading app manifest");
@@ -29,6 +31,23 @@ fn main() {
             .compile()
             .expect("compiling windows resources");
     }
+}
+
+fn write_assets(out_dir: &Path) -> std::io::Result<()> {
+    let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set by cargo"));
+    let package = manifest_dir.join(PLUGIN_PACKAGE);
+    println!("cargo:rerun-if-changed={}", package.display());
+    let code = match package.canonicalize() {
+        Ok(path) => format!(
+            "pub const STREAM_DECK_PLUGIN: &[u8] = include_bytes!({:?});\n",
+            path.display().to_string()
+        ),
+        Err(_) => {
+            println!("cargo:warning=Stream Deck plugin package not found, run cargo xtask dist to embed it");
+            "pub const STREAM_DECK_PLUGIN: &[u8] = &[];\n".to_string()
+        }
+    };
+    std::fs::write(out_dir.join("assets.rs"), code)
 }
 
 fn write_ico(path: &Path) -> std::io::Result<()> {

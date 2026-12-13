@@ -11,7 +11,7 @@ use crate::notice::{self, Notice};
 use crate::paths::AppPaths;
 use crate::ui::tray::{MenuEntry, Tray};
 use crate::ui::{self, UiEvent, UiNotifier, theme};
-use crate::{autostart, clipboard, hotkey, shell};
+use crate::{autostart, clipboard, hotkey, plugin_install, shell};
 
 const CMD_SAVE: u32 = 100;
 const CMD_OPEN_CLIPS: u32 = 101;
@@ -19,6 +19,7 @@ const CMD_OPEN_SETTINGS: u32 = 102;
 const CMD_OPEN_LOGS: u32 = 103;
 const CMD_COPY_TOKEN: u32 = 104;
 const CMD_AUTOSTART: u32 = 105;
+const CMD_INSTALL_PLUGIN: u32 = 106;
 const CMD_QUIT: u32 = 199;
 const PORT_ATTEMPTS: u16 = 10;
 
@@ -157,6 +158,7 @@ impl App {
             item(CMD_SAVE, &save_label, false, !self.saving, false),
             item(CMD_OPEN_CLIPS, "Open clips folder", false, true, true),
             MenuEntry::Separator,
+            item(CMD_INSTALL_PLUGIN, "Install Stream Deck plugin", false, plugin_install::is_bundled(), false),
             item(CMD_COPY_TOKEN, "Copy Stream Deck token", false, self.server.is_some(), false),
             item(CMD_AUTOSTART, "Start with Windows", self.config.general.start_with_windows, true, false),
             MenuEntry::action(CMD_OPEN_SETTINGS, "Settings file"),
@@ -181,6 +183,7 @@ impl App {
             CMD_OPEN_LOGS => log_failure("opening logs", shell::open_path(&self.paths.logs_dir)),
             CMD_COPY_TOKEN => self.copy_token(),
             CMD_AUTOSTART => self.toggle_autostart(),
+            CMD_INSTALL_PLUGIN => self.install_plugin(),
             CMD_QUIT => ui::quit(self.hwnd),
             _ => {}
         }
@@ -238,6 +241,16 @@ impl App {
                 ClickAction::None,
             ),
             Err(e) => tracing::warn!("copying token: {e:#}"),
+        }
+    }
+
+    fn install_plugin(&mut self) {
+        match plugin_install::install() {
+            Ok(path) => tracing::info!("opened Stream Deck plugin package {}", path.display()),
+            Err(e) => self.notify(
+                Notice { title: "Stream Deck plugin not installed".into(), body: format!("{e:#}") },
+                ClickAction::None,
+            ),
         }
     }
 
