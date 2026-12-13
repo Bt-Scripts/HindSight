@@ -12,6 +12,7 @@ const MAX_MOOV_BYTES: u64 = 256 * 1024 * 1024;
 const VISUAL_ENTRY_FIELDS: usize = 78;
 const AUDIO_ENTRY_FIELDS: usize = 28;
 const EMPTY_EDIT: i64 = -1;
+const MAX_SAMPLES: usize = 10_000_000;
 
 #[derive(Clone, Debug)]
 pub struct SourceClip {
@@ -126,9 +127,10 @@ fn read_moov(path: &Path) -> Result<Vec<u8>, Mp4Error> {
             0 => (8, len - at),
             n => (8, n),
         };
-        if total < header || at + total > len {
-            return Err(Mp4Error::Malformed("top-level box size"));
-        }
+        let end = at
+            .checked_add(total)
+            .filter(|&end| total >= header && end <= len)
+            .ok_or(Mp4Error::Malformed("top-level box size"))?;
         if &head[4..8] == b"moov" {
             let body = total - header;
             if body > MAX_MOOV_BYTES {
@@ -138,7 +140,7 @@ fn read_moov(path: &Path) -> Result<Vec<u8>, Mp4Error> {
             file.read_exact(&mut data).map_err(io())?;
             return Ok(data);
         }
-        at += total;
+        at = end;
     }
     Err(Mp4Error::Malformed("no moov box"))
 }
@@ -379,6 +381,9 @@ fn sizes(stbl: &[u8]) -> Result<Vec<u32>, Mp4Error> {
     rd.skip(4)?;
     let fixed = rd.u32()?;
     let count = rd.u32()? as usize;
+    if count > MAX_SAMPLES {
+        return Err(Mp4Error::Malformed("too many samples"));
+    }
     if fixed != 0 {
         return Ok(vec![fixed; count]);
     }
@@ -399,12 +404,14 @@ fn chunk_offsets(stbl: &[u8]) -> Result<Vec<u64>, Mp4Error> {
 fn expand(stbl: &[u8], track: TrackId, timeline: &Timeline, lead: i64) -> Result<Vec<SampleEntry>, Mp4Error> {
     let sizes = sizes(stbl)?;
     let offsets = chunk_offsets(stbl)?;
-    let deltas: Vec<u32> = entries(need(stbl, b"stts", "no stts")?, 8)?
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .flat_map(|&[count, delta]| std::iter::repeat_n(delta, count as usize))
-        .collect();
+    let stts = entries(need(stbl, b"stts", "no stts")?, 8)?;
+    let stts = stts.as_chunks::<2>().0;
+    let total = stts.iter().try_fold(0usize, |sum, &[count, _]| sum.checked_add(count as usize));
+    if total != Some(sizes.len()) {
+        return Err(Mp4Error::Malformed("sample tables disagree"));
+    }
+    let deltas: Vec<u32> =
+        stts.iter().flat_map(|&[count, delta]| std::iter::repeat_n(delta, count as usize)).collect();
     let runs: Vec<(u32, u32)> = entries(need(stbl, b"stsc", "no stsc")?, 8)?
         .as_chunks::<3>()
         .0

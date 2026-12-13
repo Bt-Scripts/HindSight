@@ -109,3 +109,27 @@ fn trimmed_path_picks_an_unused_name() {
     fs::write(dir.path().join("Game 2026 trimmed.mp4"), b"x").unwrap();
     assert_eq!(trimmed_path(&source), dir.path().join("Game 2026 trimmed 2.mp4"));
 }
+
+#[test]
+fn an_oversized_top_level_box_is_rejected_without_overflow() {
+    let dir = TempDir::new();
+    let path = dir.path().join("bad.mp4");
+    let mut data = vec![0, 0, 0, 1];
+    data.extend_from_slice(b"free");
+    data.extend_from_slice(&(u64::MAX - 4).to_be_bytes());
+    data.extend_from_slice(&[0; 16]);
+    fs::write(&path, data).unwrap();
+    assert!(read_clip(&path).is_err());
+}
+
+#[test]
+fn a_huge_fixed_sample_count_is_rejected() {
+    let dir = TempDir::new();
+    let (path, _) = source_clip(dir.path());
+    let mut data = fs::read(&path).unwrap();
+    let at = data.windows(4).position(|w| w == b"stsz").unwrap() + 8;
+    data[at..at + 4].copy_from_slice(&1u32.to_be_bytes());
+    data[at + 4..at + 8].copy_from_slice(&u32::MAX.to_be_bytes());
+    fs::write(&path, data).unwrap();
+    assert!(read_clip(&path).is_err());
+}
