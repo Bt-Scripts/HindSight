@@ -34,6 +34,10 @@ pub enum Mp4Error {
     InvalidPps(&'static str),
     #[error("invalid audio configuration: {0}")]
     InvalidAudioConfig(&'static str),
+    #[error("the clip file is damaged: {0}")]
+    Malformed(&'static str),
+    #[error("trimming is not supported for {0}")]
+    Unsupported(&'static str),
     #[error("value out of range: {0}")]
     OutOfRange(&'static str),
 }

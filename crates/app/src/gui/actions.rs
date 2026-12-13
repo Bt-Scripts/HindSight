@@ -11,7 +11,8 @@ use super::pages::settings_model::{
     ENCODERS, apply_clips_dir, apply_encoder, apply_seg, apply_switch, needs_restart,
 };
 use super::pages::source_model::SourceRow;
-use super::state::{Deferred, NOTE_MS, NOTE_TIMER, SNACK_MS, SNACK_TIMER, WindowState};
+use super::state::{Deferred, NOTE_MS, NOTE_TIMER, SNACK_MS, SNACK_TIMER, TRIM_POLL_MS, TRIM_TIMER, WindowState};
+use super::trim_job::{Poll, TrimJob};
 use super::ui::{Field, Id, Page};
 use crate::config::Config;
 
@@ -34,6 +35,14 @@ impl WindowState {
             Id::Reveal => self.with_player_path(|state, path| state.backend.reveal(path)),
             Id::CopyFile => self.with_player_path(|state, path| state.copy_clip(path)),
             Id::Delete => self.with_player_path(|state, path| state.confirm_delete(path)),
+            Id::Trim | Id::TrimCancel if self.trim_job.is_none() => {
+                if let Some(player) = self.player.as_mut() {
+                    player.toggle_trim();
+                }
+            }
+            Id::TrimSaveNew => self.start_trim(false),
+            Id::TrimReplace if self.trim_job.is_none() => self.confirm_replace(),
+            Id::Trim | Id::TrimCancel | Id::TrimReplace | Id::TrimBar => {}
             Id::Seg(field, index) => {
                 let next = apply_seg(&self.config, field, usize::from(index), WindowState::native_size());
                 self.change_config(next, Some(field));
@@ -207,6 +216,94 @@ impl WindowState {
         self.input.focus = Some(Id::DialogCancel);
     }
 
+    fn confirm_replace(&mut self) {
+        let Some(player) = self.player.as_ref() else {
+            return;
+        };
+        let name = player.clip.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        self.overlay = Some(Overlay::Dialog(Dialog {
+            title: "Replace the original clip?".to_string(),
+            emphasis: name,
+            body: "The parts outside the selection are removed for good.".to_string(),
+            confirm: Some("Replace".to_string()),
+            action: DialogAction::ReplaceWithTrim,
+        }));
+        self.input.focus = Some(Id::DialogCancel);
+    }
+
+    fn start_trim(&mut self, replace: bool) {
+        if self.trim_job.is_some() {
+            return;
+        }
+        let Some(player) = self.player.as_mut() else {
+            return;
+        };
+        let Some(trim) = player.trim else {
+            return;
+        };
+        if replace {
+            player.video = None;
+            player.bounds = None;
+        }
+        match TrimJob::start(player.clip.path.clone(), replace, trim.start, trim.end) {
+            Ok(job) => {
+                self.trim_job = Some(job);
+                self.one_shot(TRIM_TIMER, TRIM_POLL_MS);
+            }
+            Err(e) => {
+                let source = player.clip.path.clone();
+                self.reopen_player(&source);
+                self.error_dialog("Could not trim the clip", &anyhow::Error::new(e));
+            }
+        }
+    }
+
+    pub fn poll_trim(&mut self) {
+        let Some(job) = self.trim_job.as_ref() else {
+            self.stop_timer(TRIM_TIMER);
+            return;
+        };
+        let Poll::Finished(result) = job.poll() else {
+            return;
+        };
+        self.stop_timer(TRIM_TIMER);
+        let Some(job) = self.trim_job.take() else {
+            return;
+        };
+        self.gfx.forget_thumbnail(&job.dest);
+        self.refresh_clips();
+        let showing_source = self.player.as_ref().is_some_and(|p| p.clip.path == job.source);
+        match result {
+            Ok(()) if job.replace => {
+                if showing_source {
+                    self.reopen_player(&job.dest);
+                }
+                self.show_snack("Clip trimmed");
+            }
+            Ok(()) => {
+                if showing_source && let Some(player) = self.player.as_mut() {
+                    player.trim = None;
+                }
+                let name = job.dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                self.show_snack(&format!("Saved as {name}"));
+            }
+            Err(message) => {
+                if showing_source && job.replace {
+                    self.reopen_player(&job.source);
+                }
+                self.error_dialog("Could not trim the clip", &anyhow::anyhow!(message));
+            }
+        }
+        self.invalidate();
+    }
+
+    fn reopen_player(&mut self, path: &Path) {
+        match self.clips.items.iter().position(|c| c.path == path) {
+            Some(index) => self.open_player(index),
+            None => self.close_player(),
+        }
+    }
+
     fn error_dialog(&mut self, title: &str, error: &anyhow::Error) {
         self.overlay = Some(Overlay::Dialog(Dialog {
             title: title.to_string(),
@@ -223,8 +320,10 @@ impl WindowState {
             return;
         };
         self.close_overlay();
-        if let DialogAction::Delete(path) = dialog.action {
-            self.delete_clip(&path);
+        match dialog.action {
+            DialogAction::Delete(path) => self.delete_clip(&path),
+            DialogAction::ReplaceWithTrim => self.start_trim(true),
+            DialogAction::Dismiss => {}
         }
     }
 

@@ -46,6 +46,7 @@ pub fn empty_plan() -> ClipPlan {
         segments: 1,
         created_unix_secs: 0,
         audio_names: Vec::new(),
+        source_file: None,
     }
 }
 

@@ -54,6 +54,7 @@ pub struct Menu {
 #[derive(Clone, Debug, PartialEq)]
 pub enum DialogAction {
     Delete(PathBuf),
+    ReplaceWithTrim,
     Dismiss,
 }
 

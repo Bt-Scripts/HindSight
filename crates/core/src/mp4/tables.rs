@@ -232,7 +232,10 @@ fn lay_out_runs(plan: &ClipPlan, timings: &[Option<Timing>]) -> Result<RunLayout
                 offset: cursor,
             });
             copies.push(CopyRun {
-                path: chunk_path(&plan.dir, chunk.key, ChunkFile::for_track(track)),
+                path: plan
+                    .source_file
+                    .clone()
+                    .unwrap_or_else(|| chunk_path(&plan.dir, chunk.key, ChunkFile::for_track(track))),
                 offset: first.offset,
                 len,
             });

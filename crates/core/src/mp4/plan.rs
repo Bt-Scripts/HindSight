@@ -44,6 +44,7 @@ pub struct ClipPlan {
     pub segments: usize,
     pub created_unix_secs: u64,
     pub audio_names: Vec<String>,
+    pub source_file: Option<PathBuf>,
 }
 
 impl ClipPlan {
@@ -72,6 +73,7 @@ impl ClipPlan {
             segments: joined.segments,
             created_unix_secs: unix_now(),
             audio_names: Vec::new(),
+            source_file: None,
         })
     }
 

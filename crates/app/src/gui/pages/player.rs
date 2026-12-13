@@ -2,7 +2,9 @@ use crate::gui::format::{self, Today};
 use crate::gui::geom::Rect;
 use crate::gui::gfx::{Align, Icon, TextStyle};
 use crate::gui::model::{ClipItem, VideoSurface};
-use crate::gui::tokens::{ACCENT, BLACK, PAGE_PAD_X, PAGE_PAD_Y, RADIUS_CARD, TEXT, TEXT_MUTED};
+use crate::gui::tokens::{
+    ACCENT, BLACK, PAGE_PAD_X, PAGE_PAD_Y, RADIUS_CARD, RADIUS_CONTROL, SURFACE, SURFACE_ACTIVE, TEXT, TEXT_MUTED, WHITE,
+};
 use crate::gui::ui::{Frame, Id};
 use crate::gui::widgets::{self, Button, Kind};
 
@@ -11,6 +13,24 @@ const STACK_GAP: f32 = 16.0;
 const CONTROLS_H: f32 = 44.0;
 const VOLUME_W: f32 = 100.0;
 const TIME_MIN_W: f32 = 104.0;
+const TRIM_BAR_H: f32 = 36.0;
+const TRIM_ROW_H: f32 = 32.0;
+const TRIM_GAP: f32 = 10.0;
+const HANDLE_W: f32 = 8.0;
+pub const MIN_TRIM_SECONDS: f64 = 0.5;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrimHandle {
+    Start,
+    End,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Trim {
+    pub start: f64,
+    pub end: f64,
+    pub grab: Option<TrimHandle>,
+}
 
 pub struct Player {
     pub clip: ClipItem,
@@ -19,6 +39,7 @@ pub struct Player {
     pub bounds: Option<(i32, i32, i32, i32)>,
     pub scrub: Option<f64>,
     pub muted_volume: Option<f32>,
+    pub trim: Option<Trim>,
 }
 
 impl Player {
@@ -33,7 +54,7 @@ impl Player {
                 (None, Some(format!("This clip could not be played. {e}")))
             }
         };
-        Self { clip, video, error, bounds: None, scrub: None, muted_volume: None }
+        Self { clip, video, error, bounds: None, scrub: None, muted_volume: None, trim: None }
     }
 
     pub fn duration(&self) -> f64 {
@@ -100,6 +121,50 @@ impl Player {
         }
     }
 
+    pub fn toggle_trim(&mut self) {
+        self.trim = match self.trim {
+            Some(_) => None,
+            None => Some(Trim { start: 0.0, end: self.duration(), grab: None }),
+        };
+    }
+
+    pub fn grab_trim(&mut self, seconds: f64) {
+        let Some(trim) = self.trim.as_mut() else {
+            return;
+        };
+        let nearer_start = (seconds - trim.start).abs() <= (seconds - trim.end).abs();
+        trim.grab = Some(if nearer_start { TrimHandle::Start } else { TrimHandle::End });
+        if let Some(video) = self.video.as_mut() {
+            video.pause();
+        }
+        self.drag_trim(seconds);
+    }
+
+    pub fn drag_trim(&mut self, seconds: f64) {
+        let duration = self.duration();
+        let Some(trim) = self.trim.as_mut() else {
+            return;
+        };
+        let target = match trim.grab {
+            Some(TrimHandle::Start) => {
+                trim.start = seconds.clamp(0.0, (trim.end - MIN_TRIM_SECONDS).max(0.0));
+                trim.start
+            }
+            Some(TrimHandle::End) => {
+                trim.end = seconds.clamp((trim.start + MIN_TRIM_SECONDS).min(duration), duration);
+                trim.end
+            }
+            None => return,
+        };
+        self.seek_to(target);
+    }
+
+    pub fn release_trim(&mut self) {
+        if let Some(trim) = self.trim.as_mut() {
+            trim.grab = None;
+        }
+    }
+
     pub fn place_video(&mut self, rect: Option<Rect>) {
         let bounds = rect.map_or((0, 0, 0, 0), |r| (r.x as i32, r.y as i32, r.w as i32, r.h as i32));
         if self.bounds == Some(bounds) {
@@ -118,12 +183,13 @@ pub struct PlayerLayout {
     pub controls: Rect,
 }
 
-pub fn layout(f: &Frame, r: Rect) -> PlayerLayout {
+pub fn layout(f: &Frame, r: Rect, trimming: bool) -> PlayerLayout {
     let pad_x = f.px(PAGE_PAD_X);
     let top = Rect::new(r.x + pad_x, r.y + f.px(PAGE_PAD_Y), r.w - 2.0 * pad_x, f.px(TOP_H));
     let stage_y = top.bottom() + f.px(STACK_GAP);
     let stage_h = r.bottom() - f.px(24.0) - stage_y;
-    let reserve = f.px(STACK_GAP + CONTROLS_H);
+    let trim_reserve = if trimming { STACK_GAP + TRIM_BAR_H + TRIM_GAP + TRIM_ROW_H } else { 0.0 };
+    let reserve = f.px(STACK_GAP + CONTROLS_H + trim_reserve);
     let w = top.w.min((stage_h - reserve).max(0.0) * 16.0 / 9.0).floor();
     let h = (w * 9.0 / 16.0).round();
     let video = Rect::new((top.center_x() - w / 2.0).round(), stage_y, w, h);
@@ -131,8 +197,8 @@ pub fn layout(f: &Frame, r: Rect) -> PlayerLayout {
     PlayerLayout { top, video, controls }
 }
 
-pub fn draw(f: &mut Frame, player: &mut Player, r: Rect, today: Option<Today>, hide_video: bool) {
-    let parts = layout(f, r);
+pub fn draw(f: &mut Frame, player: &mut Player, r: Rect, today: Option<Today>, hide_video: bool, busy: bool) {
+    let parts = layout(f, r, player.trim.is_some());
     draw_top(f, player, parts.top, today);
     let radius = f.px(RADIUS_CARD);
     f.c.fill_round(parts.video, radius, BLACK);
@@ -140,8 +206,64 @@ pub fn draw(f: &mut Frame, player: &mut Player, r: Rect, today: Option<Today>, h
     player.place_video(if hide_video { None } else { Some(parts.video) });
     if let Some(error) = &player.error {
         f.c.text(error, TextStyle::Body, TEXT_MUTED, parts.video.inset(f.px(24.0), 0.0), Align::Center);
+    } else if busy && player.video.is_none() {
+        f.c.text("Trimming\u{2026}", TextStyle::Body, TEXT_MUTED, parts.video, Align::Center);
     }
     draw_controls(f, player, parts.controls);
+    if let Some(trim) = player.trim {
+        let bar = Rect::new(parts.controls.x, parts.controls.bottom() + f.px(STACK_GAP), parts.controls.w, f.px(TRIM_BAR_H));
+        draw_trim_bar(f, player, trim, bar);
+        let row = Rect::new(bar.x, bar.bottom() + f.px(TRIM_GAP), bar.w, f.px(TRIM_ROW_H));
+        draw_trim_row(f, trim, row, busy);
+    }
+}
+
+fn trim_track(f: &Frame, bar: Rect) -> Rect {
+    let pad = f.px(HANDLE_W / 2.0);
+    Rect::new(bar.x + pad, bar.y, (bar.w - 2.0 * pad).max(1.0), bar.h)
+}
+
+fn draw_trim_bar(f: &mut Frame, player: &Player, trim: Trim, bar: Rect) {
+    f.hit(Id::TrimBar, bar);
+    let radius = f.px(RADIUS_CONTROL);
+    f.c.fill_round(bar, radius, SURFACE);
+    let track = trim_track(f, bar);
+    let duration = player.duration().max(f64::EPSILON);
+    let x_of = |seconds: f64| track.x + (track.w * (seconds / duration).clamp(0.0, 1.0) as f32).round();
+    let (x0, x1) = (x_of(trim.start), x_of(trim.end));
+    f.c.fill(Rect::new(x0, bar.y, (x1 - x0).max(0.0), bar.h), SURFACE_ACTIVE);
+    let edge = f.px(2.0);
+    f.c.fill(Rect::new(x0, bar.y, (x1 - x0).max(0.0), edge), ACCENT);
+    f.c.fill(Rect::new(x0, bar.bottom() - edge, (x1 - x0).max(0.0), edge), ACCENT);
+    let handle_w = f.px(HANDLE_W);
+    for x in [x0, x1] {
+        f.c.fill_round(Rect::new(x - handle_w / 2.0, bar.y, handle_w, bar.h), f.px(3.0), ACCENT);
+    }
+    let head = x_of(player.position());
+    f.c.fill(Rect::new(head - edge / 2.0, bar.y, edge, bar.h), WHITE);
+}
+
+fn draw_trim_row(f: &mut Frame, trim: Trim, r: Rect, busy: bool) {
+    let summary = format!(
+        "{} \u{2013} {}  \u{00B7}  {:.1}s",
+        format::clock_tenths(trim.start),
+        format::clock_tenths(trim.end),
+        (trim.end - trim.start).max(0.0)
+    );
+    let buttons = [
+        (Id::TrimReplace, Button::new("Replace original", Kind::Primary).enabled(!busy)),
+        (Id::TrimSaveNew, Button::new("Save as new clip", Kind::Secondary).enabled(!busy)),
+        (Id::TrimCancel, Button::new("Cancel", Kind::Ghost).enabled(!busy)),
+    ];
+    let mut x = r.right();
+    for (id, button) in &buttons {
+        let w = widgets::button_width(f, button);
+        x -= w;
+        widgets::button(f, *id, Rect::new(x, r.y, w, r.h), button);
+        x -= f.px(8.0);
+    }
+    let label = if busy { "Trimming\u{2026}".to_string() } else { summary };
+    f.c.text(&label, TextStyle::Body, TEXT_MUTED, Rect::new(r.x, r.y, (x - r.x).max(0.0), r.h), Align::Left);
 }
 
 fn draw_top(f: &mut Frame, player: &Player, r: Rect, today: Option<Today>) {
@@ -150,6 +272,7 @@ fn draw_top(f: &mut Frame, player: &Player, r: Rect, today: Option<Today>) {
     let back_r = Rect::new(r.x - f.px(6.0), (r.center_y() - f.px(16.0)).round(), back_w, f.px(32.0));
     widgets::button(f, Id::Back, back_r, &back);
     let actions = [
+        (Id::Trim, Button::new(if player.trim.is_some() { "Stop trimming" } else { "Trim" }, Kind::Ghost)),
         (Id::Reveal, Button::new("Show in folder", Kind::Ghost).icon(Icon::Folder)),
         (Id::CopyFile, Button::new("Copy file", Kind::Ghost).icon(Icon::Copy)),
         (Id::Delete, Button::new("Delete", Kind::Danger).icon(Icon::Trash)),
@@ -281,6 +404,39 @@ mod tests {
         assert_eq!(p.volume(), 0.0);
         p.toggle_mute();
         assert!((p.volume() - 0.8).abs() < 1e-6);
+    }
+
+    #[test]
+    fn trim_handles_keep_a_minimum_gap_and_stay_in_range() {
+        let mut p = player();
+        p.toggle_trim();
+        p.grab_trim(1.0);
+        p.drag_trim(-3.0);
+        assert_eq!(p.trim.unwrap().start, 0.0);
+        p.drag_trim(70.0);
+        assert_eq!(p.trim.unwrap().start, 60.0 - MIN_TRIM_SECONDS);
+        p.release_trim();
+        p.grab_trim(59.9);
+        p.drag_trim(10.0);
+        assert_eq!(p.trim.unwrap().end, 60.0);
+        p.drag_trim(90.0);
+        assert_eq!(p.trim.unwrap().end, 60.0);
+        p.release_trim();
+        p.drag_trim(5.0);
+        assert_eq!(p.trim.unwrap().end, 60.0);
+        p.toggle_trim();
+        assert!(p.trim.is_none());
+    }
+
+    #[test]
+    fn grabbing_picks_the_nearer_handle_and_pauses() {
+        let mut p = player();
+        p.toggle_trim();
+        p.grab_trim(45.0);
+        assert_eq!(p.trim.unwrap().grab, Some(TrimHandle::End));
+        assert_eq!(p.trim.unwrap().end, 45.0);
+        assert_eq!(p.position(), 45.0);
+        assert!(!p.is_playing());
     }
 
     #[test]

@@ -17,6 +17,7 @@ use super::pages::settings::{self, SettingsContext, SettingsPage};
 use super::pages::sidebar;
 use super::pages::source_model::{self, SourceLists};
 use super::tokens::{BG, SIDEBAR_W};
+use super::trim_job::TrimJob;
 use super::ui::{Frame, Id, Input, Page};
 use crate::config::Config;
 
@@ -24,6 +25,8 @@ pub const ANIM_TIMER: usize = 1;
 pub const PLAYBACK_TIMER: usize = 2;
 pub const SNACK_TIMER: usize = 3;
 pub const NOTE_TIMER: usize = 4;
+pub const TRIM_TIMER: usize = 5;
+pub const TRIM_POLL_MS: u32 = 100;
 const ANIM_INTERVAL_MS: u32 = 15;
 const PLAYBACK_INTERVAL_MS: u32 = 100;
 pub const SNACK_MS: u32 = 2200;
@@ -74,6 +77,7 @@ pub struct WindowState {
     pub size: (u32, u32),
     pub deferred: Option<Deferred>,
     pub swallow_char: bool,
+    pub trim_job: Option<TrimJob>,
     timers: Timers,
 }
 
@@ -107,6 +111,7 @@ impl WindowState {
             size: (0, 0),
             deferred: None,
             swallow_char: false,
+            trim_job: None,
             timers: Timers::default(),
         })
     }
@@ -166,6 +171,7 @@ impl WindowState {
         let version = env!("CARGO_PKG_VERSION");
         let owner = self.overlay.as_ref().and_then(Overlay::owner);
         let hide_video = self.overlay.is_some();
+        let busy = self.trim_job.is_some();
         let (width, height) = self.size;
         let source = source_model::current(&self.config.capture, &self.source_lists);
         let Self { hwnd, gfx, anim, input, page, clips, player, settings, overlay, snack, status, config, backend, .. } = self;
@@ -173,7 +179,7 @@ impl WindowState {
             let mut f = Frame { c, input, anim };
             sidebar::draw(&mut f, sidebar_rect, *page, status);
             match (*page, player.as_mut()) {
-                (Page::Clips, Some(p)) => player::draw(&mut f, p, content, today, hide_video),
+                (Page::Clips, Some(p)) => player::draw(&mut f, p, content, today, hide_video, busy),
                 (Page::Clips, None) => {
                     let ctx = ClipsContext {
                         backend: backend.as_ref(),
@@ -251,12 +257,13 @@ impl WindowState {
                 self.stop_timer(id);
                 self.settings.note = None;
             }
+            TRIM_TIMER => self.poll_trim(),
             _ => {}
         }
         self.invalidate();
     }
 
-    fn stop_timer(&self, id: usize) {
+    pub fn stop_timer(&self, id: usize) {
         unsafe {
             let _ = KillTimer(Some(self.hwnd), id);
         }

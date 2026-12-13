@@ -100,6 +100,11 @@ pub fn clock_f(seconds: f64) -> String {
     clock(if seconds.is_finite() { seconds.max(0.0) as u64 } else { 0 })
 }
 
+pub fn clock_tenths(seconds: f64) -> String {
+    let tenths = if seconds.is_finite() { (seconds.max(0.0) * 10.0).round() as u64 } else { 0 };
+    format!("{}.{}", clock(tenths / 10), tenths % 10)
+}
+
 pub fn card_meta(created: SystemTime, bytes: u64, today: Option<Today>) -> String {
     match local_stamp(created) {
         Some(stamp) => format!("{} \u{00B7} {}", when(stamp, today), notice::size(bytes)),

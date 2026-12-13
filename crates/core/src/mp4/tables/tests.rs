@@ -48,6 +48,7 @@ fn plan_with(chunks: Vec<PlannedChunk>, priming: u32) -> ClipPlan {
         chunks,
         created_unix_secs: 0,
         audio_names: Vec::new(),
+        source_file: None,
     }
 }
 

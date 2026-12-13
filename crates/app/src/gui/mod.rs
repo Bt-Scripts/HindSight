@@ -18,6 +18,7 @@ mod pages;
 mod scroll;
 mod state;
 mod tokens;
+mod trim_job;
 mod ui;
 mod widgets;
 mod win32;

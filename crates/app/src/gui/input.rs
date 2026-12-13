@@ -68,6 +68,11 @@ impl WindowState {
         }
         match hit.id {
             Id::Scrubber | Id::Volume => self.drag(hit.id, x, y),
+            Id::TrimBar => {
+                if let Some(seconds) = self.trim_seconds_at(x) && let Some(player) = self.player.as_mut() {
+                    player.grab_trim(seconds);
+                }
+            }
             Id::Scrollbar(id) => {
                 if let Some(scroll) = self.scroll_mut(id) {
                     scroll.begin_drag(y);
@@ -96,6 +101,11 @@ impl WindowState {
                 }
             }
             Id::Volume => {}
+            Id::TrimBar => {
+                if let Some(player) = self.player.as_mut() {
+                    player.release_trim();
+                }
+            }
             _ => {
                 if self.input.hit_at(x, y).map(|h| h.id) == Some(pressed) {
                     self.activate(pressed);
@@ -126,6 +136,11 @@ impl WindowState {
                     }
                 }
             }
+            Id::TrimBar => {
+                if let Some(seconds) = self.trim_seconds_at(x) && let Some(player) = self.player.as_mut() {
+                    player.drag_trim(seconds);
+                }
+            }
             Id::Scrollbar(sid) => {
                 let Some(area) = self.input.scroll_area else {
                     return;
@@ -137,6 +152,14 @@ impl WindowState {
             }
             _ => {}
         }
+    }
+
+    fn trim_seconds_at(&self, x: f32) -> Option<f64> {
+        let bar = self.input.rect_of(Id::TrimBar)?;
+        let pad = self.px(4.0);
+        let track = Rect::new(bar.x + pad, bar.y, (bar.w - 2.0 * pad).max(1.0), bar.h);
+        let duration = self.player.as_ref()?.duration();
+        Some(f64::from(widgets::slider_value(track, x)) * duration)
     }
 
     pub fn right_click(&mut self, x: f32, y: f32) {
@@ -221,6 +244,7 @@ impl WindowState {
             VK_RIGHT if volume_focused => player.set_volume(player.volume() + VOLUME_STEP),
             VK_LEFT => player.seek_by(-SEEK_STEP),
             VK_RIGHT => player.seek_by(SEEK_STEP),
+            VK_ESCAPE if player.trim.is_some() => player.trim = None,
             VK_ESCAPE => self.close_player(),
             _ => return false,
         }
