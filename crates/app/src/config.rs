@@ -1,0 +1,339 @@
+use anyhow::{Context, Result, anyhow};
+use serde::{Deserialize, Serialize};
+use std::io::ErrorKind;
+use std::path::Path;
+
+pub const AAC_BITRATES_KBPS: [u32; 4] = [96, 128, 160, 192];
+const TOKEN_BYTES: usize = 32;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Config {
+    pub general: General,
+    pub video: Video,
+    pub audio: Audio,
+    pub buffer: Buffer,
+    pub hotkey: Hotkey,
+    pub server: Server,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct General {
+    pub clips_dir: String,
+    pub start_with_windows: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum EncoderChoice {
+    #[default]
+    Auto,
+    Nvenc,
+    Hardware,
+    Software,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Video {
+    pub encoder: EncoderChoice,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub bitrate_kbps: u32,
+    pub capture_cursor: bool,
+}
+
+impl Default for Video {
+    fn default() -> Self {
+        Self {
+            encoder: EncoderChoice::Auto,
+            width: 1920,
+            height: 1080,
+            fps: 60,
+            bitrate_kbps: 15_000,
+            capture_cursor: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Audio {
+    pub desktop: bool,
+    pub microphone: bool,
+    pub bitrate_kbps: u32,
+}
+
+impl Default for Audio {
+    fn default() -> Self {
+        Self {
+            desktop: true,
+            microphone: false,
+            bitrate_kbps: 160,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Buffer {
+    pub minutes: u32,
+}
+
+impl Default for Buffer {
+    fn default() -> Self {
+        Self { minutes: 15 }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Hotkey {
+    pub keys: String,
+    pub seconds: u32,
+}
+
+impl Default for Hotkey {
+    fn default() -> Self {
+        Self {
+            keys: "Ctrl+Shift+F9".to_string(),
+            seconds: 120,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Server {
+    pub enabled: bool,
+    pub port: u16,
+    pub token: String,
+}
+
+impl Default for Server {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            port: 47811,
+            token: String::new(),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct Loaded {
+    pub config: Config,
+    pub warnings: Vec<String>,
+}
+
+impl Config {
+    pub fn parse(text: &str) -> Result<Self> {
+        toml::from_str(text).context("parsing config.toml")
+    }
+
+    pub fn to_toml(&self) -> Result<String> {
+        toml::to_string_pretty(self).context("serialising config")
+    }
+
+    pub fn sanitized(&self) -> (Self, Vec<String>) {
+        let mut warnings = Vec::new();
+        let mut w = |field: &str, value: u32, min: u32, max: u32| {
+            let clamped = value.clamp(min, max);
+            if clamped != value {
+                warnings.push(format!("{field} = {value} is out of range, using {clamped}"));
+            }
+            clamped
+        };
+        let fps = w("video.fps", self.video.fps, 10, 240);
+        let width = w("video.width", self.video.width, 320, 7680) & !1;
+        let height = w("video.height", self.video.height, 240, 4320) & !1;
+        let bitrate = w("video.bitrate_kbps", self.video.bitrate_kbps, 1_000, 150_000);
+        let minutes = w("buffer.minutes", self.buffer.minutes, 1, 60);
+        let hotkey_seconds = w("hotkey.seconds", self.hotkey.seconds, 5, minutes * 60);
+        let audio_bitrate = nearest_aac_bitrate(self.audio.bitrate_kbps);
+        if audio_bitrate != self.audio.bitrate_kbps {
+            warnings.push(format!(
+                "audio.bitrate_kbps = {} is not supported, using {audio_bitrate}",
+                self.audio.bitrate_kbps
+            ));
+        }
+        let port = if self.server.port < 1024 {
+            warnings.push(format!("server.port = {} is reserved, using 47811", self.server.port));
+            47811
+        } else {
+            self.server.port
+        };
+        let config = Self {
+            video: Video {
+                fps,
+                width,
+                height,
+                bitrate_kbps: bitrate,
+                ..self.video.clone()
+            },
+            audio: Audio {
+                bitrate_kbps: audio_bitrate,
+                ..self.audio.clone()
+            },
+            buffer: Buffer { minutes },
+            hotkey: Hotkey {
+                seconds: hotkey_seconds,
+                ..self.hotkey.clone()
+            },
+            server: Server {
+                port,
+                ..self.server.clone()
+            },
+            ..self.clone()
+        };
+        (config, warnings)
+    }
+
+    fn with_token(&self, token: String) -> Self {
+        Self {
+            server: Server {
+                token,
+                ..self.server.clone()
+            },
+            ..self.clone()
+        }
+    }
+}
+
+fn nearest_aac_bitrate(kbps: u32) -> u32 {
+    AAC_BITRATES_KBPS
+        .iter()
+        .copied()
+        .min_by_key(|b| b.abs_diff(kbps))
+        .unwrap_or(160)
+}
+
+pub fn new_token() -> Result<String> {
+    let mut bytes = [0u8; TOKEN_BYTES];
+    getrandom::fill(&mut bytes).map_err(|e| anyhow!("generating token: {e}"))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+pub fn load_or_create(path: &Path) -> Result<Loaded> {
+    let mut warnings = Vec::new();
+    let existing = match std::fs::read_to_string(path) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
+        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+    };
+    let config = match existing.as_deref().map(Config::parse) {
+        None => {
+            let created = Config::default().with_token(new_token()?);
+            save(path, &created)?;
+            created
+        }
+        Some(Ok(parsed)) if parsed.server.token.is_empty() => {
+            let updated = parsed.with_token(new_token()?);
+            save(path, &updated)?;
+            updated
+        }
+        Some(Ok(parsed)) => parsed,
+        Some(Err(e)) => {
+            warnings.push(format!("config.toml has an error, defaults are in use: {e:#}"));
+            Config::default().with_token(new_token()?)
+        }
+    };
+    let (config, mut sanitize_warnings) = config.sanitized();
+    warnings.append(&mut sanitize_warnings);
+    Ok(Loaded { config, warnings })
+}
+
+pub fn save(path: &Path, config: &Config) -> Result<()> {
+    let text = config.to_toml()?;
+    let tmp = path.with_extension("toml.tmp");
+    std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
+    std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_file(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("hindsight-test-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        dir.join("config.toml")
+    }
+
+    #[test]
+    fn default_round_trips_through_toml() {
+        let text = Config::default().to_toml().expect("serialise");
+        assert_eq!(Config::parse(&text).expect("parse"), Config::default());
+    }
+
+    #[test]
+    fn partial_file_keeps_other_defaults() {
+        let config = Config::parse("[video]\nfps = 30\n").expect("parse");
+        assert_eq!(config.video.fps, 30);
+        assert_eq!(config.video.width, 1920);
+        assert_eq!(config.hotkey, Hotkey::default());
+    }
+
+    #[test]
+    fn encoder_choice_uses_lowercase_names() {
+        let config = Config::parse("[video]\nencoder = \"nvenc\"\n").expect("parse");
+        assert_eq!(config.video.encoder, EncoderChoice::Nvenc);
+        assert!(Config::parse("[video]\nencoder = \"magic\"\n").is_err());
+    }
+
+    #[test]
+    fn sanitize_clamps_and_reports() {
+        let mut config = Config::default();
+        config.video.fps = 1000;
+        config.video.width = 1281;
+        config.audio.bitrate_kbps = 150;
+        config.buffer.minutes = 2;
+        config.hotkey.seconds = 600;
+        config.server.port = 80;
+        let (clean, warnings) = config.sanitized();
+        assert_eq!(clean.video.fps, 240);
+        assert_eq!(clean.video.width, 1280);
+        assert_eq!(clean.audio.bitrate_kbps, 160);
+        assert_eq!(clean.hotkey.seconds, 120);
+        assert_eq!(clean.server.port, 47811);
+        assert_eq!(warnings.len(), 4);
+    }
+
+    #[test]
+    fn sanitize_leaves_defaults_untouched() {
+        let (clean, warnings) = Config::default().sanitized();
+        assert_eq!(clean, Config::default());
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn token_is_64_hex_chars_and_random() {
+        let a = new_token().expect("token");
+        let b = new_token().expect("token");
+        assert_eq!(a.len(), 64);
+        assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn missing_file_is_created_with_token() {
+        let path = temp_file("create");
+        let _ = std::fs::remove_file(&path);
+        let loaded = load_or_create(&path).expect("load");
+        assert_eq!(loaded.config.server.token.len(), 64);
+        let reread = Config::parse(&std::fs::read_to_string(&path).expect("read")).expect("parse");
+        assert_eq!(reread.server.token, loaded.config.server.token);
+    }
+
+    #[test]
+    fn broken_file_is_left_alone_and_warns() {
+        let path = temp_file("broken");
+        std::fs::write(&path, "[video\nfps = ").expect("write");
+        let loaded = load_or_create(&path).expect("load");
+        assert_eq!(loaded.warnings.len(), 1);
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), "[video\nfps = ");
+        assert_eq!(loaded.config.video, Video::default());
+    }
+}
