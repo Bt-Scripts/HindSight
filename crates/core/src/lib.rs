@@ -1,4 +1,6 @@
 pub const APP_NAME: &str = "Hindsight";
 pub mod buffer;
+pub mod capture;
 pub mod control;
+pub mod gpu;
 pub mod mp4;

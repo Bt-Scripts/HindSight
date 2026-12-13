@@ -146,10 +146,12 @@ dependencies = [
 name = "hindsight-core"
 version = "0.1.0"
 dependencies = [
+ "crossbeam-channel",
  "serde",
  "serde_json",
  "thiserror",
  "tungstenite",
+ "windows",
 ]
 
 [[package]]
