@@ -1,5 +1,7 @@
 use super::settings::{Control, SettingsContext, SettingsPage};
-use super::settings_model::{autosave_enabled, autosave_length_enabled, encoder_label, labels, selected, switch_value};
+use super::settings_model::{
+    autosave_enabled, autosave_length_enabled, encoder_label, labels, ptt_enabled, ptt_key_enabled, selected, switch_value,
+};
 use super::source_picker;
 use crate::gui::format;
 use crate::gui::gfx::{Align, Icon, TextStyle};
@@ -18,7 +20,7 @@ pub fn control_width(f: &mut Frame, control: &Control) -> f32 {
     match control {
         Control::Seg(field) => widgets::segmented_width(f, labels(*field)),
         Control::AutosaveLength => widgets::segmented_width(f, labels(Field::AutosaveLength)),
-        Control::Switch(_) | Control::Autosave => f.px(36.0),
+        Control::Switch(_) | Control::Autosave | Control::PushToTalk => f.px(36.0),
         Control::Encoder | Control::Source => f.px(ENCODER_W),
         _ => 0.0,
     }
@@ -52,6 +54,11 @@ pub fn draw_control(f: &mut Frame, control: &Control, x: f32, cy: f32, w: f32, c
             r.right()
         }
         Control::Shortcut => shortcut(f, x, cy, ctx, page),
+        Control::PushToTalk => {
+            let on = switch_value(ctx.config, Field::PushToTalk);
+            widgets::toggle_with(f, Id::Switch(Field::PushToTalk), x, cy, on, ptt_enabled(ctx.config)).right()
+        }
+        Control::PttKey => ptt_key(f, x, cy, ctx, page),
         Control::Folder => folder(f, x, cy, w, ctx),
         Control::Deck => deck(f, x, cy, w, ctx.status.stream_deck),
         Control::Plugin => {
@@ -98,6 +105,27 @@ fn shortcut(f: &mut Frame, x: f32, cy: f32, ctx: &SettingsContext, page: &Settin
     let escape_x = r.x + pad + prompt_w + f.px(10.0);
     f.c.text(escape, TextStyle::Body, TEXT_FAINT, Rect::new(escape_x, r.y, escape_w + 1.0, r.h), Align::Left);
     button_at(f, Id::ShortcutCancel, r.right() + f.px(GAP), cy, &Button::new("Cancel", Kind::Secondary))
+}
+
+fn ptt_key(f: &mut Frame, x: f32, cy: f32, ctx: &SettingsContext, page: &SettingsPage) -> f32 {
+    let enabled = ptt_key_enabled(ctx.config);
+    if !page.capturing_ptt {
+        let keys = [ctx.config.audio.push_to_talk_key.clone()];
+        let width = widgets::keycaps(f, x, cy, &keys);
+        let change = Button::new("Change", Kind::Secondary).enabled(enabled);
+        return button_at(f, Id::PttChange, x + width + f.px(GAP), cy, &change);
+    }
+    let prompt = "Press a key or mouse button\u{2026}";
+    let escape = "Esc to cancel";
+    let pad = f.px(12.0);
+    let prompt_w = f.c.text_width(prompt, TextStyle::Body);
+    let escape_w = f.c.text_width(escape, TextStyle::Body);
+    let r = widgets::control_rect(f, x, cy, prompt_w + escape_w + f.px(10.0) + 2.0 * pad);
+    f.c.outline(r, f.px(6.0), SURFACE, ACCENT);
+    f.c.text(prompt, TextStyle::Body, TEXT_MUTED, Rect::new(r.x + pad, r.y, prompt_w + 1.0, r.h), Align::Left);
+    let escape_x = r.x + pad + prompt_w + f.px(10.0);
+    f.c.text(escape, TextStyle::Body, TEXT_FAINT, Rect::new(escape_x, r.y, escape_w + 1.0, r.h), Align::Left);
+    button_at(f, Id::PttCancel, r.right() + f.px(GAP), cy, &Button::new("Cancel", Kind::Secondary))
 }
 
 fn folder(f: &mut Frame, x: f32, cy: f32, w: f32, ctx: &SettingsContext) -> f32 {

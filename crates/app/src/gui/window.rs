@@ -10,7 +10,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     HWND_BOTTOM, SW_RESTORE, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
     SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
     ShowWindow, WINDOW_EX_STYLE, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_PARENTNOTIFY,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_XBUTTONDOWN, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_PARENTNOTIFY,
     WM_RBUTTONUP, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_TIMER, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{PCWSTR, w};
@@ -25,6 +25,9 @@ use crate::config::Config;
 
 const CLASS_NAME: PCWSTR = w!("Hindsight.Window");
 const WM_MOUSELEAVE: u32 = 0x02A3;
+const VK_MBUTTON: u32 = 0x04;
+const VK_XBUTTON1: u32 = 0x05;
+const VK_XBUTTON2: u32 = 0x06;
 const NO_ACTIVATE_ENV: &str = "HINDSIGHT_TEST_NOACTIVATE";
 
 type Shared = RefCell<WindowState>;
@@ -291,6 +294,22 @@ fn dispatch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             LRESULT(0)
         }
         WM_KEYDOWN | WM_SYSKEYDOWN => key(hwnd, msg, wparam, lparam),
+        WM_MBUTTONDOWN | WM_XBUTTONDOWN => {
+            let vk = match (msg, (wparam.0 >> 16) & 0xFFFF) {
+                (WM_MBUTTONDOWN, _) => VK_MBUTTON,
+                (_, 1) => VK_XBUTTON1,
+                _ => VK_XBUTTON2,
+            };
+            let capturing = with_state(hwnd, |s| {
+                let capturing = s.settings.capturing_ptt;
+                if capturing {
+                    s.capture_ptt(vk);
+                    s.swallow_char = false;
+                }
+                capturing
+            });
+            if capturing == Some(true) { LRESULT(1) } else { default() }
+        }
         WM_SYSCHAR => {
             let swallow = with_state(hwnd, |s| std::mem::take(&mut s.swallow_char)).unwrap_or(false);
             if swallow { LRESULT(0) } else { default() }

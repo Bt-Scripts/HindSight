@@ -57,10 +57,15 @@ impl WindowState {
             Id::SourceApp(index) => self.pick_source(SourceRow::App(usize::from(index))),
             Id::SourcesRefresh => self.refresh_sources(),
             Id::ShortcutChange => {
+                self.end_capture();
                 self.settings.capturing = true;
                 self.settings.capture_hint = None;
             }
-            Id::ShortcutCancel => self.end_capture(),
+            Id::ShortcutCancel | Id::PttCancel => self.end_capture(),
+            Id::PttChange => {
+                self.end_capture();
+                self.settings.capturing_ptt = true;
+            }
             Id::PickFolder => self.deferred = Some(Deferred::PickFolder(self.clips_dir())),
             Id::InstallPlugin => {
                 self.emit(UiCommand::InstallPlugin);

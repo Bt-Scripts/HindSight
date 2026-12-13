@@ -1,5 +1,5 @@
 use super::settings_controls::{control_width, draw_control};
-use super::settings_model::{autosave_enabled, autosave_length_enabled, needs_restart};
+use super::settings_model::{autosave_enabled, autosave_length_enabled, needs_restart, ptt_enabled, ptt_key_enabled};
 use super::source_model::{NOT_RUNNING, SourceView};
 use crate::config::Config;
 use crate::gui::format;
@@ -20,6 +20,7 @@ const NOTE_H: f32 = 22.0;
 const STACK_GAP: f32 = 10.0;
 const AUTOSAVE_HELPER: &str = "Only when recording an application";
 const PICK_APP_HELPER: &str = "Pick an application above to use this";
+const PTT_HELPER: &str = "Record the mic only while the key is held";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Control {
@@ -30,6 +31,8 @@ pub enum Control {
     Autosave,
     AutosaveLength,
     Shortcut,
+    PushToTalk,
+    PttKey,
     Folder,
     Deck,
     Plugin,
@@ -46,6 +49,7 @@ impl Control {
             Control::Source => Some(Field::Source),
             Control::Autosave => Some(Field::Autosave),
             Control::AutosaveLength => Some(Field::AutosaveLength),
+            Control::PushToTalk => Some(Field::PushToTalk),
             _ => None,
         }
     }
@@ -88,6 +92,7 @@ fn autosave_rows(config: &Config) -> [Row; 2] {
 pub struct SettingsPage {
     pub scroll: Scroll,
     pub capturing: bool,
+    pub capturing_ptt: bool,
     pub capture_hint: Option<String>,
     pub note: Option<Field>,
 }
@@ -129,6 +134,11 @@ fn sections(config: &Config) -> Vec<Section> {
             rows: vec![
                 row("Desktop audio", Control::Switch(Field::Desktop)),
                 row("Microphone", Control::Switch(Field::Microphone)),
+                Row {
+                    disabled: !ptt_enabled(config),
+                    ..helped("Push to talk", PTT_HELPER.to_string(), Control::PushToTalk)
+                },
+                Row { disabled: !ptt_key_enabled(config), ..row("Push-to-talk key", Control::PttKey) },
                 row("Audio quality", Control::Seg(Field::AudioQuality)),
             ],
         },

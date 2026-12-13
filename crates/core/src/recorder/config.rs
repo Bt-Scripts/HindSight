@@ -24,6 +24,7 @@ pub struct RecorderConfig {
     pub desktop_audio: bool,
     pub microphone: bool,
     pub audio_kbps: u32,
+    pub push_to_talk: Option<u32>,
     pub buffer_minutes: u32,
     pub target: CaptureTarget,
 }
@@ -41,6 +42,7 @@ impl RecorderConfig {
             desktop_audio: true,
             microphone: false,
             audio_kbps: 160,
+            push_to_talk: None,
             buffer_minutes: 15,
             target: CaptureTarget::PrimaryMonitor,
         }

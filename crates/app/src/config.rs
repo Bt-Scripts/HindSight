@@ -69,6 +69,21 @@ pub struct Audio {
     pub desktop: bool,
     pub microphone: bool,
     pub bitrate_kbps: u32,
+    pub push_to_talk: bool,
+    pub push_to_talk_key: String,
+}
+
+impl Audio {
+    pub fn push_to_talk_code(&self) -> Option<u32> {
+        if !self.microphone || !self.push_to_talk {
+            return None;
+        }
+        crate::ptt_key::code(&self.push_to_talk_key)
+    }
+
+    pub fn same_pipeline(&self, other: &Audio) -> bool {
+        self.desktop == other.desktop && self.microphone == other.microphone && self.bitrate_kbps == other.bitrate_kbps
+    }
 }
 
 impl Default for Audio {
@@ -77,6 +92,8 @@ impl Default for Audio {
             desktop: true,
             microphone: false,
             bitrate_kbps: 160,
+            push_to_talk: false,
+            push_to_talk_key: crate::ptt_key::DEFAULT_KEY.to_string(),
         }
     }
 }
@@ -164,6 +181,17 @@ impl Config {
                 self.audio.bitrate_kbps
             ));
         }
+        let push_to_talk_key = match crate::ptt_key::code(&self.audio.push_to_talk_key).and_then(crate::ptt_key::name) {
+            Some(name) => name,
+            None => {
+                warnings.push(format!(
+                    "audio.push_to_talk_key = {:?} is not a known key, using {}",
+                    self.audio.push_to_talk_key,
+                    crate::ptt_key::DEFAULT_KEY
+                ));
+                crate::ptt_key::DEFAULT_KEY.to_string()
+            }
+        };
         let port = if self.server.port < 1024 {
             warnings.push(format!("server.port = {} is reserved, using 47811", self.server.port));
             47811
@@ -182,6 +210,7 @@ impl Config {
             },
             audio: Audio {
                 bitrate_kbps: audio_bitrate,
+                push_to_talk_key,
                 ..self.audio.clone()
             },
             buffer: Buffer { minutes },
@@ -275,6 +304,24 @@ pub fn save(path: &Path, config: &Config) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_push_to_talk_keys_fall_back_to_the_default() {
+        let mut config = Config::default();
+        config.audio.push_to_talk_key = "Mouse1".into();
+        let (fixed, warnings) = config.sanitized();
+        assert_eq!(fixed.audio.push_to_talk_key, crate::ptt_key::DEFAULT_KEY);
+        assert_eq!(warnings.len(), 1);
+        config.audio.push_to_talk_key = "mouse4".into();
+        assert_eq!(config.sanitized().0.audio.push_to_talk_key, "Mouse4");
+    }
+
+    #[test]
+    fn old_config_files_load_with_push_to_talk_off() {
+        let config = Config::parse("[audio]\nmicrophone = true\n").unwrap();
+        assert!(!config.audio.push_to_talk);
+        assert_eq!(config.audio.push_to_talk_key, crate::ptt_key::DEFAULT_KEY);
+    }
 
     fn temp_file(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("hindsight-test-{}-{name}", std::process::id()));

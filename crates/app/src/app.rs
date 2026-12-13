@@ -123,6 +123,7 @@ impl App {
             desktop_audio: self.config.audio.desktop,
             microphone: self.config.audio.microphone,
             audio_kbps: self.config.audio.bitrate_kbps,
+            push_to_talk: self.config.audio.push_to_talk_code(),
             buffer_minutes: self.config.buffer.minutes,
             target: capture_target(&self.config.capture),
             ..RecorderConfig::new(self.paths.buffer_dir.clone())

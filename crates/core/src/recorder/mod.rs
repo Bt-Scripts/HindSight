@@ -5,6 +5,7 @@ mod config;
 mod error;
 mod naming;
 mod pipeline;
+mod ptt;
 mod router;
 #[cfg(test)]
 mod router_tests;
@@ -27,6 +28,7 @@ pub use config::{
     CHUNK_SECONDS, RecorderConfig, retention_100ns, retention_seconds, validate_target,
 };
 pub use error::{RecorderError, SaveError, SaveErrorKind, is_disk_full};
+pub use ptt::{PushToTalk, RELEASE_TAIL};
 pub use naming::{LocalTime, candidate_name, clip_stem, duration_label, local_now};
 pub use save::{MAX_CONCURRENT_SAVES, SavedClip};
 pub use status::{RecorderState, RecorderStatus};
@@ -48,6 +50,7 @@ pub struct RecorderHandle {
     shared: Arc<Shared>,
     video: Sender<VideoCommand>,
     audio: Vec<Sender<AudioCommand>>,
+    push_to_talk: PushToTalk,
 }
 
 impl RecorderHandle {
@@ -97,6 +100,10 @@ impl RecorderHandle {
         self.shared.target()
     }
 
+    pub fn set_push_to_talk(&self, key: Option<u32>) {
+        self.push_to_talk.set(key);
+    }
+
     fn request(
         &self,
         make: impl FnOnce(video::Reply) -> VideoCommand,
@@ -134,13 +141,15 @@ impl Recorder {
         );
         let (writer_tx, writer_rx) = bounded(WRITER_CHANNEL_CAPACITY);
         let health = Arc::new(AudioHealth::default());
-        let tracks = audio::start_tracks(&config, &writer_tx, &health);
+        let push_to_talk = PushToTalk::new(config.push_to_talk);
+        let tracks = audio::start_tracks(&config, &writer_tx, &health, &push_to_talk);
         let (video_tx, video_rx) = unbounded();
         let shared = Arc::new(build_shared(config, &tracks, health));
         let handle = RecorderHandle {
             shared: Arc::clone(&shared),
             video: video_tx,
             audio: tracks.iter().map(|t| t.control.clone()).collect(),
+            push_to_talk,
         };
         let mut recorder = Recorder {
             handle,
@@ -181,6 +190,10 @@ impl Recorder {
 
     pub fn retarget(&self, target: CaptureTarget) -> Result<(), RecorderError> {
         self.handle.retarget(target)
+    }
+
+    pub fn set_push_to_talk(&self, key: Option<u32>) {
+        self.handle.set_push_to_talk(key);
     }
 
     pub fn status(&self) -> RecorderStatus {

@@ -32,6 +32,7 @@ pub fn labels(field: Field) -> &'static [&'static str] {
         Field::Cursor
         | Field::Desktop
         | Field::Microphone
+        | Field::PushToTalk
         | Field::StartWithWindows
         | Field::Encoder
         | Field::Source
@@ -69,6 +70,7 @@ pub fn selected(config: &Config, field: Field) -> Option<usize> {
         Field::Cursor
         | Field::Desktop
         | Field::Microphone
+        | Field::PushToTalk
         | Field::StartWithWindows
         | Field::Encoder
         | Field::Source
@@ -82,6 +84,7 @@ pub fn switch_value(config: &Config, field: Field) -> bool {
         Field::Cursor => config.video.capture_cursor,
         Field::Desktop => config.audio.desktop,
         Field::Microphone => config.audio.microphone,
+        Field::PushToTalk => config.audio.push_to_talk,
         Field::StartWithWindows => config.general.start_with_windows,
         Field::Autosave => config.capture.autosave_on_close,
         _ => false,
@@ -151,6 +154,7 @@ pub fn apply_seg(config: &Config, field: Field, index: usize, native: (u32, u32)
         Field::Cursor
         | Field::Desktop
         | Field::Microphone
+        | Field::PushToTalk
         | Field::StartWithWindows
         | Field::Encoder
         | Field::Source
@@ -164,6 +168,7 @@ pub fn apply_switch(config: &Config, field: Field) -> Config {
         Field::Cursor => with_video(config, Video { capture_cursor: next, ..config.video.clone() }),
         Field::Desktop => Config { audio: Audio { desktop: next, ..config.audio.clone() }, ..config.clone() },
         Field::Microphone => Config { audio: Audio { microphone: next, ..config.audio.clone() }, ..config.clone() },
+        Field::PushToTalk => Config { audio: Audio { push_to_talk: next, ..config.audio.clone() }, ..config.clone() },
         Field::StartWithWindows => {
             Config { general: General { start_with_windows: next, ..config.general.clone() }, ..config.clone() }
         }
@@ -178,6 +183,18 @@ pub fn apply_encoder(config: &Config, encoder: EncoderChoice) -> Config {
 
 pub fn apply_shortcut(config: &Config, keys: &str) -> Config {
     Config { hotkey: Hotkey { keys: keys.to_string(), ..config.hotkey.clone() }, ..config.clone() }
+}
+
+pub fn apply_ptt_key(config: &Config, key: &str) -> Config {
+    Config { audio: Audio { push_to_talk_key: key.to_string(), ..config.audio.clone() }, ..config.clone() }
+}
+
+pub fn ptt_enabled(config: &Config) -> bool {
+    config.audio.microphone
+}
+
+pub fn ptt_key_enabled(config: &Config) -> bool {
+    config.audio.microphone && config.audio.push_to_talk
 }
 
 pub fn apply_clips_dir(config: &Config, dir: &str) -> Config {

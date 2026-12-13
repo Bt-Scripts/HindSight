@@ -4,6 +4,7 @@ use std::thread::JoinHandle;
 use crossbeam_channel::{Receiver, Sender, TrySendError, never, select, unbounded};
 
 use super::config::RecorderConfig;
+use super::ptt::{MicGate, PushToTalk};
 use super::router::AudioSample;
 use super::shared::AudioHealth;
 use super::writer::WriterMsg;
@@ -50,6 +51,7 @@ pub fn start_tracks(
     config: &RecorderConfig,
     writer: &Sender<WriterMsg>,
     health: &Arc<AudioHealth>,
+    push_to_talk: &PushToTalk,
 ) -> Vec<AudioTrack> {
     let mut tracks = Vec::new();
     for source in enabled_sources(config) {
@@ -60,6 +62,7 @@ pub fn start_tracks(
             kbps: config.audio_kbps,
             writer: writer.clone(),
             health: Arc::clone(health),
+            gate: (source == AudioSource::Microphone).then(|| MicGate::new(push_to_talk.clone())),
         };
         match start_track(context) {
             Ok(started) => tracks.push(started),
@@ -78,6 +81,7 @@ struct TrackContext {
     kbps: u32,
     writer: Sender<WriterMsg>,
     health: Arc<AudioHealth>,
+    gate: Option<MicGate>,
 }
 
 type Ready = Sender<Result<Vec<u8>, AudioError>>;
@@ -166,7 +170,12 @@ impl AudioWorker {
                     Ok(AudioCommand::Stop) | Err(_) => return,
                 },
                 recv(pcm) -> block => match block {
-                    Ok(block) => self.encode(&block),
+                    Ok(mut block) => {
+                        if let Some(gate) = self.context.gate.as_mut() {
+                            gate.apply(&mut block.samples);
+                        }
+                        self.encode(&block);
+                    }
                     Err(_) => {
                         self.capture = None;
                         self.report("capture thread stopped".into());

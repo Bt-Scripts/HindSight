@@ -1,6 +1,6 @@
 use super::keys::{self, Capture, Mods};
 use super::overlay::Overlay;
-use super::pages::settings_model::apply_shortcut;
+use super::pages::settings_model::{apply_ptt_key, apply_shortcut};
 use super::scroll::{self, Scroll};
 use super::state::WindowState;
 use super::tokens::{SEEK_STEP, WHEEL_STEP};
@@ -203,6 +203,10 @@ impl WindowState {
     }
 
     pub fn key_down(&mut self, vk: u32, mods: Mods) -> bool {
+        if self.settings.capturing_ptt {
+            self.capture_ptt(vk);
+            return true;
+        }
         if self.settings.capturing {
             self.capture_key(vk, mods);
             return true;
@@ -271,7 +275,20 @@ impl WindowState {
         self.invalidate();
     }
 
+    pub fn capture_ptt(&mut self, vk: u32) {
+        self.swallow_char = true;
+        if vk == VK_ESCAPE {
+            self.end_capture();
+        } else if let Some(name) = crate::ptt_key::name(vk) {
+            self.end_capture();
+            let next = apply_ptt_key(&self.config, &name);
+            self.change_config(next, None);
+        }
+        self.invalidate();
+    }
+
     pub fn end_capture(&mut self) {
+        self.settings.capturing_ptt = false;
         self.settings.capturing = false;
         self.settings.capture_hint = None;
     }

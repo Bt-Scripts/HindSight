@@ -150,6 +150,11 @@ impl App {
             self.clips_dir_changed();
         }
         self.apply_capture_change(capture_change(&previous, &self.config));
+        if previous.audio.push_to_talk_code() != self.config.audio.push_to_talk_code()
+            && let Some(recorder) = &self.recorder
+        {
+            recorder.set_push_to_talk(self.config.audio.push_to_talk_code());
+        }
         if let Some(window) = &self.window {
             window.set_config(self.config.clone());
         }
@@ -227,7 +232,7 @@ enum CaptureChange {
 }
 
 fn capture_change(a: &Config, b: &Config) -> CaptureChange {
-    let pipeline = a.video != b.video || a.audio != b.audio || a.buffer != b.buffer;
+    let pipeline = a.video != b.video || !a.audio.same_pipeline(&b.audio) || a.buffer != b.buffer;
     match (pipeline, a.capture.same_target(&b.capture)) {
         (true, _) => CaptureChange::Restart,
         (false, false) => CaptureChange::TargetOnly,
@@ -274,6 +279,20 @@ mod tests {
         assert_eq!(capture_change(&base, &source), CaptureChange::TargetOnly);
         let both = Config { video: fps.video.clone(), ..source };
         assert_eq!(capture_change(&base, &both), CaptureChange::Restart);
+    }
+
+    #[test]
+    fn push_to_talk_changes_apply_without_a_restart() {
+        let base = Config { audio: crate::config::Audio { microphone: true, ..Config::default().audio }, ..Config::default() };
+        let mut ptt = base.clone();
+        ptt.audio.push_to_talk = true;
+        ptt.audio.push_to_talk_key = "Mouse4".into();
+        assert_eq!(capture_change(&base, &ptt), CaptureChange::None);
+        assert_eq!(base.audio.push_to_talk_code(), None);
+        assert_eq!(ptt.audio.push_to_talk_code(), Some(0x05));
+        let mut mic_off = ptt.clone();
+        mic_off.audio.microphone = false;
+        assert_eq!(mic_off.audio.push_to_talk_code(), None);
     }
 
     #[test]
