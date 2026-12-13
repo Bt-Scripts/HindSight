@@ -1,4 +1,5 @@
 use hindsight_core::control::{ErrorCode, SaveFailure, SaveOutcome};
+use hindsight_core::recorder::{RecorderState, RecorderStatus};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {
@@ -46,6 +47,36 @@ pub fn save_succeeded(outcome: &SaveOutcome, requested: u32, bytes: Option<u64>)
     Notice {
         title: format!("Clip saved \u{00B7} {}", clock(outcome.seconds)),
         body,
+    }
+}
+
+pub fn recorder_line(status: &RecorderStatus, height: u32) -> String {
+    let buffered = clock(status.buffer_seconds_available.max(0.0) as u32);
+    match &status.state {
+        RecorderState::Starting => "Starting recorder".to_string(),
+        RecorderState::Restarting => "Restarting recorder".to_string(),
+        RecorderState::Paused => format!("Paused \u{00B7} {buffered} kept"),
+        RecorderState::Error(message) => format!("Recorder problem: {message}"),
+        RecorderState::Recording => format!(
+            "Recording \u{00B7} {height}p{} \u{00B7} {} \u{00B7} {buffered} buffered",
+            status.fps,
+            short_encoder(&status.encoder_name, status.hardware)
+        ),
+    }
+}
+
+fn short_encoder(name: &str, hardware: bool) -> &'static str {
+    let lower = name.to_ascii_lowercase();
+    if lower.contains("nvidia") || lower.contains("nvenc") {
+        "NVENC"
+    } else if lower.contains("amd") || lower.contains("amf") {
+        "AMF"
+    } else if lower.contains("intel") || lower.contains("quick") {
+        "Quick Sync"
+    } else if hardware {
+        "Hardware"
+    } else {
+        "Software"
     }
 }
 
@@ -108,6 +139,13 @@ mod tests {
     fn truncated_notice_explains_shorter_clip() {
         let n = save_succeeded(&outcome(192, true), 900, None);
         assert!(n.body.ends_with("Only 3:12 was recorded so far."));
+    }
+
+    #[test]
+    fn encoder_names_are_shortened() {
+        assert_eq!(short_encoder("NVIDIA H.264 Encoder MFT", true), "NVENC");
+        assert_eq!(short_encoder("Microsoft H264 Video Encoder MFT", false), "Software");
+        assert_eq!(short_encoder("Something", true), "Hardware");
     }
 
     #[test]

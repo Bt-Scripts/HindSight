@@ -1,15 +1,17 @@
 use anyhow::{Context, Result};
 use hindsight_core::control::{self, ControlHandler, SaveFailure, SaveOutcome, ServerConfig, ServerHandle};
+use hindsight_core::encode::EncoderPreference;
+use hindsight_core::recorder::{Recorder, RecorderConfig, RecorderError, RecorderState};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 use windows::Win32::Foundation::HWND;
 
 use crate::bridge::RecorderBridge;
-use crate::config::{self, Config, General};
+use crate::config::{self, Config, EncoderChoice, General};
 use crate::notice::{self, Notice};
 use crate::paths::AppPaths;
-use crate::ui::tray::{MenuEntry, Tray};
+use crate::ui::tray::{MenuEntry, Tray, TrayState};
 use crate::ui::{self, UiEvent, UiNotifier, theme};
 use crate::{autostart, clipboard, hotkey, plugin_install, shell};
 
@@ -20,6 +22,8 @@ const CMD_OPEN_LOGS: u32 = 103;
 const CMD_COPY_TOKEN: u32 = 104;
 const CMD_AUTOSTART: u32 = 105;
 const CMD_INSTALL_PLUGIN: u32 = 106;
+const CMD_PAUSE: u32 = 107;
+const STATUS_INTERVAL_MS: u32 = 1000;
 const CMD_QUIT: u32 = 199;
 const PORT_ATTEMPTS: u16 = 10;
 
@@ -28,6 +32,8 @@ pub enum AppEvent {
         requested: u32,
         result: Result<SaveOutcome, SaveFailure>,
     },
+    RecorderStarted(Result<Recorder, RecorderError>),
+    ResumeFinished(Result<(), RecorderError>),
 }
 
 enum ClickAction {
@@ -45,6 +51,7 @@ pub struct App {
     notifier: UiNotifier<AppEvent>,
     events: Receiver<AppEvent>,
     server: Option<ServerHandle>,
+    recorder: Option<Recorder>,
     hotkey_active: bool,
     saving: bool,
     click: ClickAction,
@@ -62,6 +69,7 @@ impl App {
             config,
             hwnd,
             server: None,
+            recorder: None,
             hotkey_active: false,
             saving: false,
             click: ClickAction::None,
@@ -74,7 +82,105 @@ impl App {
         }
         app.register_hotkey();
         app.sync_autostart();
+        app.start_recorder();
+        ui::start_status_timer(hwnd, STATUS_INTERVAL_MS);
         Ok(app)
+    }
+
+    fn recorder_config(&self) -> RecorderConfig {
+        let video = &self.config.video;
+        let encoder = match video.encoder {
+            EncoderChoice::Auto => EncoderPreference::Auto,
+            EncoderChoice::Nvenc | EncoderChoice::Hardware => EncoderPreference::Hardware,
+            EncoderChoice::Software => EncoderPreference::Software,
+        };
+        RecorderConfig {
+            width: video.width,
+            height: video.height,
+            fps: video.fps,
+            bitrate_kbps: video.bitrate_kbps,
+            encoder,
+            capture_cursor: video.capture_cursor,
+            desktop_audio: self.config.audio.desktop,
+            microphone: self.config.audio.microphone,
+            audio_kbps: self.config.audio.bitrate_kbps,
+            buffer_minutes: self.config.buffer.minutes,
+            ..RecorderConfig::new(self.paths.buffer_dir.clone())
+        }
+    }
+
+    fn start_recorder(&mut self) {
+        let config = self.recorder_config();
+        let notifier = self.notifier.clone();
+        let spawned = std::thread::Builder::new()
+            .name("recorder-start".into())
+            .spawn(move || notifier.send(AppEvent::RecorderStarted(Recorder::start(config))));
+        if let Err(e) = spawned {
+            tracing::error!("starting recorder thread: {e}");
+        }
+    }
+
+    fn recorder_started(&mut self, result: Result<Recorder, RecorderError>) {
+        match result {
+            Ok(recorder) => {
+                tracing::info!("recorder started");
+                let clips_dir = self.paths.clips_dir(&self.config.general.clips_dir);
+                self.bridge.attach(recorder.handle(), clips_dir);
+                self.recorder = Some(recorder);
+            }
+            Err(e) => {
+                tracing::error!("recorder failed to start: {e}");
+                self.notify(Notice { title: "Recording could not start".into(), body: e.to_string() }, ClickAction::None);
+            }
+        }
+        self.refresh_status();
+    }
+
+    fn refresh_status(&mut self) {
+        let (state, line) = match &self.recorder {
+            Some(recorder) => {
+                let status = recorder.status();
+                let state = match status.state {
+                    RecorderState::Recording => TrayState::Recording,
+                    RecorderState::Paused => TrayState::Paused,
+                    RecorderState::Error(_) => TrayState::Error,
+                    RecorderState::Starting | RecorderState::Restarting => TrayState::Idle,
+                };
+                (state, notice::recorder_line(&status, self.config.video.height))
+            }
+            None => (TrayState::Idle, "Starting recorder".to_string()),
+        };
+        log_failure("updating tray", self.tray.set_state(state, &format!("Hindsight \u{00B7} {line}")));
+    }
+
+    fn status_line(&self) -> String {
+        match &self.recorder {
+            Some(recorder) => notice::recorder_line(&recorder.status(), self.config.video.height),
+            None => "Starting recorder".to_string(),
+        }
+    }
+
+    fn is_paused(&self) -> bool {
+        self.recorder.as_ref().is_some_and(|r| r.status().state == RecorderState::Paused)
+    }
+
+    fn toggle_pause(&mut self) {
+        let Some(recorder) = &self.recorder else {
+            return;
+        };
+        if self.is_paused() {
+            let handle = recorder.handle();
+            let notifier = self.notifier.clone();
+            let spawned = std::thread::Builder::new()
+                .name("recorder-resume".into())
+                .spawn(move || notifier.send(AppEvent::ResumeFinished(handle.resume())));
+            if let Err(e) = spawned {
+                tracing::error!("starting resume thread: {e}");
+            }
+        } else {
+            recorder.pause();
+        }
+        self.refresh_status();
     }
 
     pub fn handle(&mut self, event: UiEvent) {
@@ -98,6 +204,7 @@ impl App {
             UiEvent::Hotkey(id) if id == hotkey::SAVE_HOTKEY_ID => self.request_save(self.config.hotkey.seconds),
             UiEvent::Hotkey(_) => {}
             UiEvent::Wake => self.drain_events(),
+            UiEvent::Tick => self.refresh_status(),
         }
     }
 
@@ -152,11 +259,12 @@ impl App {
         };
         vec![
             MenuEntry::Label(format!("Hindsight {}", env!("CARGO_PKG_VERSION"))),
-            MenuEntry::Label("Recorder not running".to_string()),
+            MenuEntry::Label(self.status_line()),
             MenuEntry::Label(self.link_label()),
             MenuEntry::Separator,
             item(CMD_SAVE, &save_label, false, !self.saving, false),
             item(CMD_OPEN_CLIPS, "Open clips folder", false, true, true),
+            item(CMD_PAUSE, "Pause recording", self.is_paused(), self.recorder.is_some(), false),
             MenuEntry::Separator,
             item(CMD_INSTALL_PLUGIN, "Install Stream Deck plugin", false, plugin_install::is_bundled(), false),
             item(CMD_COPY_TOKEN, "Copy Stream Deck token", false, self.server.is_some(), false),
@@ -184,6 +292,7 @@ impl App {
             CMD_COPY_TOKEN => self.copy_token(),
             CMD_AUTOSTART => self.toggle_autostart(),
             CMD_INSTALL_PLUGIN => self.install_plugin(),
+            CMD_PAUSE => self.toggle_pause(),
             CMD_QUIT => ui::quit(self.hwnd),
             _ => {}
         }
@@ -211,6 +320,12 @@ impl App {
         while let Ok(event) = self.events.try_recv() {
             match event {
                 AppEvent::SaveFinished { requested, result } => self.save_finished(requested, result),
+                AppEvent::RecorderStarted(result) => self.recorder_started(result),
+                AppEvent::ResumeFinished(Err(e)) => {
+                    tracing::warn!("resume failed: {e}");
+                    self.notify(Notice { title: "Could not resume recording".into(), body: e.to_string() }, ClickAction::None);
+                }
+                AppEvent::ResumeFinished(Ok(())) => self.refresh_status(),
             }
         }
     }
@@ -302,6 +417,10 @@ impl Drop for App {
     fn drop(&mut self) {
         if self.hotkey_active {
             hotkey::unregister(self.hwnd);
+        }
+        self.bridge.detach();
+        if let Some(recorder) = self.recorder.take() {
+            recorder.stop();
         }
         if let Some(server) = self.server.take() {
             server.stop();

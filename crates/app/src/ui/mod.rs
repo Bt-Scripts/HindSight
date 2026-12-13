@@ -13,7 +13,7 @@ use windows::Win32::UI::Shell::{NIN_BALLOONUSERCLICK, NIN_SELECT, NINF_KEY};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, MSG,
     PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, TranslateMessage, WM_APP,
-    WM_CONTEXTMENU, WM_DESTROY, WM_HOTKEY, WM_SETTINGCHANGE, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
+    SetTimer, WM_CONTEXTMENU, WM_DESTROY, WM_HOTKEY, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
 };
 use windows::core::{PCWSTR, w};
 
@@ -31,6 +31,7 @@ pub enum UiEvent {
     AnotherInstance,
     Hotkey(i32),
     Wake,
+    Tick,
 }
 
 pub struct UiNotifier<T> {
@@ -124,6 +125,14 @@ pub fn run_loop(mut handle: impl FnMut(UiEvent)) {
     }
 }
 
+pub const STATUS_TIMER_ID: usize = 1;
+
+pub fn start_status_timer(hwnd: HWND, interval_ms: u32) {
+    unsafe {
+        SetTimer(Some(hwnd), STATUS_TIMER_ID, interval_ms, None);
+    }
+}
+
 pub fn quit(hwnd: HWND) {
     unsafe {
         let _ = DestroyWindow(hwnd);
@@ -165,6 +174,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
         }
         WM_APP_WAKE => {
             push(UiEvent::Wake);
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == STATUS_TIMER_ID => {
+            push(UiEvent::Tick);
             LRESULT(0)
         }
         WM_HOTKEY => {

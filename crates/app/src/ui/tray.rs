@@ -24,6 +24,9 @@ const TRAY_ID: u32 = 1;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayState {
     Idle,
+    Recording,
+    Paused,
+    Error,
 }
 
 pub enum MenuEntry {
@@ -83,6 +86,18 @@ impl Tray {
             let _ = Shell_NotifyIconW(NIM_SETVERSION, &data);
         }
         Ok(())
+    }
+
+    pub fn set_state(&mut self, state: TrayState, tooltip: &str) -> Result<()> {
+        if state == self.state && tooltip == self.tooltip {
+            return Ok(());
+        }
+        if state != self.state {
+            self.small = render_small(self.hwnd, state)?;
+            self.state = state;
+        }
+        self.tooltip = tooltip.to_string();
+        self.modify()
     }
 
     pub fn refresh_icons(&mut self) -> Result<()> {
@@ -201,7 +216,9 @@ fn copy_wide(dst: &mut [u16], text: &str) {
 
 fn dot_color(state: TrayState) -> crate::art::Color {
     match state {
-        TrayState::Idle => palette::GREY,
+        TrayState::Recording => palette::RED,
+        TrayState::Idle | TrayState::Paused => palette::GREY,
+        TrayState::Error => palette::AMBER,
     }
 }
 
@@ -247,7 +264,10 @@ mod tests {
     }
 
     #[test]
-    fn idle_dot_is_grey() {
+    fn dot_follows_state() {
         assert_eq!(dot_color(TrayState::Idle), palette::GREY);
+        assert_eq!(dot_color(TrayState::Recording), palette::RED);
+        assert_eq!(dot_color(TrayState::Paused), palette::GREY);
+        assert_eq!(dot_color(TrayState::Error), palette::AMBER);
     }
 }
