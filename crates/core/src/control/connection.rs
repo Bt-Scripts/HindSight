@@ -66,6 +66,15 @@ struct Connection {
     last_inbound: Instant,
     last_ping: Instant,
     closing_since: Option<Instant>,
+    counted: bool,
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        if self.counted {
+            self.shared.authenticated.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
 }
 
 impl Connection {
@@ -81,6 +90,7 @@ impl Connection {
             last_inbound: now,
             last_ping: now,
             closing_since: None,
+            counted: false,
         }
     }
 
@@ -204,11 +214,21 @@ impl Connection {
                 return;
             }
         };
-        if message.requires_token() && !self.is_authorized(&message) {
-            self.reject_unauthorized();
-            return;
+        if message.requires_token() {
+            if !self.is_authorized(&message) {
+                self.reject_unauthorized();
+                return;
+            }
+            self.count_client();
         }
         self.dispatch(message);
+    }
+
+    fn count_client(&mut self) {
+        if !self.counted {
+            self.counted = true;
+            self.shared.authenticated.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     fn is_authorized(&self, message: &ClientMessage) -> bool {

@@ -17,6 +17,7 @@ pub(super) struct Shared {
     pub failures: FailureTracker,
     pub stop: AtomicBool,
     pub active: AtomicUsize,
+    pub authenticated: AtomicUsize,
 }
 
 pub struct ServerHandle {
@@ -26,6 +27,10 @@ pub struct ServerHandle {
 }
 
 impl ServerHandle {
+    pub fn client_count(&self) -> usize {
+        self.shared.authenticated.load(Ordering::SeqCst)
+    }
+
     pub fn port(&self) -> u16 {
         self.port
     }
@@ -65,6 +70,7 @@ pub fn start(
         failures: FailureTracker::default(),
         stop: AtomicBool::new(false),
         active: AtomicUsize::new(0),
+        authenticated: AtomicUsize::new(0),
     });
     let loop_shared = Arc::clone(&shared);
     let accept_thread = thread::Builder::new()

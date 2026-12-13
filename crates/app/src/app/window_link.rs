@@ -66,7 +66,10 @@ impl App {
             target: self.live_target_label(),
             summary,
             shortcut: self.config.hotkey.keys.clone(),
-            stream_deck: LinkState::from_flags(self.server.is_some(), false),
+            stream_deck: LinkState::from_flags(
+                self.server.is_some(),
+                self.server.as_ref().is_some_and(|s| s.client_count() > 0),
+            ),
             autosaved: self.autosaved_seconds(),
         }
     }

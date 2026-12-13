@@ -118,6 +118,39 @@ fn hello_returns_app_info() {
     server.stop();
 }
 
+fn wait_for_count(server: &ServerHandle, expected: usize) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if server.client_count() == expected {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    false
+}
+
+#[test]
+fn client_count_tracks_authenticated_connections() {
+    let server = start_server(Duration::ZERO);
+    let mut client = connect(server.port());
+    assert_eq!(server.client_count(), 0);
+    send_json(
+        &mut client,
+        json!({"type":"hello","token":TOKEN,"client":"streamdeck","version":"0.1.0"}),
+    );
+    let _ = recv_json(&mut client);
+    assert!(wait_for_count(&server, 1));
+    let mut intruder = connect(server.port());
+    send_json(&mut intruder, json!({"type":"hello","token":"wrong","client":"x","version":"0"}));
+    let _ = recv_json(&mut intruder);
+    assert_eq!(server.client_count(), 1);
+    let _ = client.close(None);
+    let _ = client.flush();
+    drop(client);
+    assert!(wait_for_count(&server, 0));
+    server.stop();
+}
+
 #[test]
 fn save_clip_success_sends_started_then_result() {
     let server = start_server(Duration::ZERO);
