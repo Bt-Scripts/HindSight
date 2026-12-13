@@ -10,6 +10,7 @@ use super::ui::{Field, Frame, Id};
 const ICON: f32 = 16.0;
 const ICON_GAP: f32 = 8.0;
 const GHOST_PAD: f32 = 10.0;
+const DISABLED_ALPHA: f32 = 0.45;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -120,15 +121,27 @@ pub fn icon_button(f: &mut Frame, id: Id, r: Rect, icon: Icon, rest: Color) {
 }
 
 pub fn toggle(f: &mut Frame, id: Id, x: f32, cy: f32, on: bool) -> Rect {
+    toggle_with(f, id, x, cy, on, true)
+}
+
+fn toggle_colors(t: f32, enabled: bool) -> (Color, Color) {
+    let track = SURFACE_ACTIVE.mix(ACCENT, t);
+    if enabled { (track, TEXT_MUTED.mix(WHITE, t)) } else { (track.alpha(DISABLED_ALPHA), TEXT_FAINT) }
+}
+
+pub fn toggle_with(f: &mut Frame, id: Id, x: f32, cy: f32, on: bool, enabled: bool) -> Rect {
     let r = Rect::new(x, (cy - f.px(10.0)).round(), f.px(36.0), f.px(20.0));
     let t = f.anim.toggle(AnimKey::Knob(id), on);
-    f.hit(id, r);
-    f.c.fill_round(r, r.h / 2.0, SURFACE_ACTIVE.mix(ACCENT, t));
+    if enabled {
+        f.hit(id, r);
+    }
+    let (track, knob_color) = toggle_colors(t, enabled);
+    f.c.fill_round(r, r.h / 2.0, track);
     let knob = f.px(14.0) / 2.0;
     let inset = f.px(3.0);
     let travel = r.w - 2.0 * inset - 2.0 * knob;
     let cx = r.x + inset + knob + travel * t;
-    f.c.circle(cx, r.center_y(), knob, TEXT_MUTED.mix(WHITE, t));
+    f.c.circle(cx, r.center_y(), knob, knob_color);
     f.focus_ring(id, r, r.h / 2.0);
     r
 }
@@ -139,7 +152,27 @@ pub fn segmented_width(f: &mut Frame, labels: &[&str]) -> f32 {
     items + gaps + 2.0 * (f.px(2.0) + f.c.line_w())
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct SegLook {
+    pub selected: usize,
+    pub track: Color,
+    pub enabled: bool,
+}
+
 pub fn segmented(f: &mut Frame, field: Field, x: f32, cy: f32, labels: &[&str], selected: usize, track: Color) -> Rect {
+    segmented_with(f, field, x, cy, labels, SegLook { selected, track, enabled: true })
+}
+
+fn segment_colors(active: bool, t: f32, enabled: bool) -> (Color, Color) {
+    match (enabled, active) {
+        (true, true) => (TEXT, BORDER_STRONG),
+        (true, false) => (TEXT_MUTED.mix(TEXT, t), BORDER_STRONG),
+        (false, _) => (TEXT_FAINT, BORDER),
+    }
+}
+
+pub fn segmented_with(f: &mut Frame, field: Field, x: f32, cy: f32, labels: &[&str], look: SegLook) -> Rect {
+    let SegLook { selected, track, enabled } = look;
     let line = f.c.line_w();
     let width = segmented_width(f, labels);
     let r = Rect::new(x, (cy - f.px(SEGMENT_H) / 2.0).round(), width, f.px(SEGMENT_H));
@@ -150,13 +183,15 @@ pub fn segmented(f: &mut Frame, field: Field, x: f32, cy: f32, labels: &[&str], 
         let id = Id::Seg(field, i as u8);
         let w = f.c.text_width(label, TextStyle::Body) + 2.0 * f.px(12.0) + 2.0 * line;
         let item = Rect::new(ix, r.y + inner, w, r.h - 2.0 * inner);
-        let t = f.hover(id);
-        f.hit(id, item);
-        let active = i == selected;
-        if active {
-            f.c.outline(item, f.px(4.0), SURFACE_ACTIVE, BORDER_STRONG);
+        let t = if enabled { f.hover(id) } else { 0.0 };
+        if enabled {
+            f.hit(id, item);
         }
-        let color = if active { TEXT } else { TEXT_MUTED.mix(TEXT, t) };
+        let active = i == selected;
+        let (color, edge) = segment_colors(active, t, enabled);
+        if active {
+            f.c.outline(item, f.px(4.0), SURFACE_ACTIVE, edge);
+        }
         f.c.text(label, TextStyle::Body, color, item, Align::Center);
         f.focus_ring(id, item, f.px(4.0));
         ix += w + f.px(2.0);
@@ -243,6 +278,14 @@ mod tests {
         assert_eq!(bg, SURFACE_ACTIVE);
         assert_eq!(fg, TEXT_FAINT);
         assert!(border.is_none());
+    }
+
+    #[test]
+    fn disabled_controls_use_faint_colours() {
+        assert_eq!(toggle_colors(0.0, false).1, TEXT_FAINT);
+        assert_eq!(toggle_colors(1.0, true), (ACCENT, WHITE));
+        assert_eq!(segment_colors(true, 0.0, false), (TEXT_FAINT, BORDER));
+        assert_eq!(segment_colors(true, 0.0, true), (TEXT, BORDER_STRONG));
     }
 
     #[test]

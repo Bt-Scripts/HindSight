@@ -1,4 +1,4 @@
-use crate::config::{Audio, Buffer, Config, EncoderChoice, General, Hotkey, Video};
+use crate::config::{Audio, Buffer, Capture, Config, EncoderChoice, General, Hotkey, Video};
 use crate::gui::ui::Field;
 
 pub const RESOLUTIONS: [(&str, Option<(u32, u32)>); 4] = [
@@ -12,6 +12,7 @@ pub const QUALITIES: [(&str, u32); 4] = [("Low", 8_000), ("Standard", 15_000), (
 pub const BUFFER_MINUTES: [u32; 5] = [5, 10, 15, 20, 30];
 pub const AUDIO_KBPS: [u32; 3] = [128, 160, 192];
 pub const CLIP_SECONDS: [u32; 4] = [30, 60, 120, 300];
+pub const AUTOSAVE_SECONDS: [u32; 6] = [60, 120, 300, 600, 900, 0];
 pub const ENCODERS: [(EncoderChoice, &str); 4] = [
     (EncoderChoice::Auto, "Automatic"),
     (EncoderChoice::Nvenc, "NVIDIA NVENC"),
@@ -27,7 +28,14 @@ pub fn labels(field: Field) -> &'static [&'static str] {
         Field::Buffer => &["5 min", "10 min", "15 min", "20 min", "30 min"],
         Field::AudioQuality => &["128 kbps", "160 kbps", "192 kbps"],
         Field::ClipLength => &["30 s", "1 min", "2 min", "5 min"],
-        Field::Cursor | Field::Desktop | Field::Microphone | Field::StartWithWindows | Field::Encoder | Field::Source => &[],
+        Field::AutosaveLength => &["1 min", "2 min", "5 min", "10 min", "15 min", "Whole buffer"],
+        Field::Cursor
+        | Field::Desktop
+        | Field::Microphone
+        | Field::StartWithWindows
+        | Field::Encoder
+        | Field::Source
+        | Field::Autosave => &[],
     }
 }
 
@@ -57,7 +65,14 @@ pub fn selected(config: &Config, field: Field) -> Option<usize> {
         Field::Buffer => nearest(&BUFFER_MINUTES, config.buffer.minutes),
         Field::AudioQuality => nearest(&AUDIO_KBPS, config.audio.bitrate_kbps),
         Field::ClipLength => nearest(&CLIP_SECONDS, config.hotkey.seconds),
-        Field::Cursor | Field::Desktop | Field::Microphone | Field::StartWithWindows | Field::Encoder | Field::Source => return None,
+        Field::AutosaveLength => autosave_index(config.capture.autosave_seconds),
+        Field::Cursor
+        | Field::Desktop
+        | Field::Microphone
+        | Field::StartWithWindows
+        | Field::Encoder
+        | Field::Source
+        | Field::Autosave => return None,
     };
     Some(index)
 }
@@ -68,8 +83,18 @@ pub fn switch_value(config: &Config, field: Field) -> bool {
         Field::Desktop => config.audio.desktop,
         Field::Microphone => config.audio.microphone,
         Field::StartWithWindows => config.general.start_with_windows,
+        Field::Autosave => config.capture.autosave_on_close,
         _ => false,
     }
+}
+
+fn autosave_index(seconds: u32) -> usize {
+    let timed = &AUTOSAVE_SECONDS[..AUTOSAVE_SECONDS.len() - 1];
+    if seconds == 0 { AUTOSAVE_SECONDS.len() - 1 } else { nearest(timed, seconds) }
+}
+
+fn capped_autosave(seconds: u32, buffer_minutes: u32) -> u32 {
+    if seconds == 0 { 0 } else { seconds.min(buffer_minutes * 60) }
 }
 
 pub fn apply_seg(config: &Config, field: Field, index: usize, native: (u32, u32)) -> Config {
@@ -94,6 +119,10 @@ pub fn apply_seg(config: &Config, field: Field, index: usize, native: (u32, u32)
             Some(minutes) => Config {
                 buffer: Buffer { minutes },
                 hotkey: Hotkey { seconds: config.hotkey.seconds.min(minutes * 60), ..config.hotkey.clone() },
+                capture: Capture {
+                    autosave_seconds: capped_autosave(config.capture.autosave_seconds, minutes),
+                    ..config.capture.clone()
+                },
                 ..config.clone()
             },
             None => config.clone(),
@@ -109,7 +138,23 @@ pub fn apply_seg(config: &Config, field: Field, index: usize, native: (u32, u32)
             },
             None => config.clone(),
         },
-        Field::Cursor | Field::Desktop | Field::Microphone | Field::StartWithWindows | Field::Encoder | Field::Source => config.clone(),
+        Field::AutosaveLength => match pick(&AUTOSAVE_SECONDS) {
+            Some(seconds) => Config {
+                capture: Capture {
+                    autosave_seconds: capped_autosave(seconds, config.buffer.minutes),
+                    ..config.capture.clone()
+                },
+                ..config.clone()
+            },
+            None => config.clone(),
+        },
+        Field::Cursor
+        | Field::Desktop
+        | Field::Microphone
+        | Field::StartWithWindows
+        | Field::Encoder
+        | Field::Source
+        | Field::Autosave => config.clone(),
     }
 }
 
@@ -122,6 +167,7 @@ pub fn apply_switch(config: &Config, field: Field) -> Config {
         Field::StartWithWindows => {
             Config { general: General { start_with_windows: next, ..config.general.clone() }, ..config.clone() }
         }
+        Field::Autosave => Config { capture: Capture { autosave_on_close: next, ..config.capture.clone() }, ..config.clone() },
         _ => config.clone(),
     }
 }
@@ -136,6 +182,14 @@ pub fn apply_shortcut(config: &Config, keys: &str) -> Config {
 
 pub fn apply_clips_dir(config: &Config, dir: &str) -> Config {
     Config { general: General { clips_dir: dir.to_string(), ..config.general.clone() }, ..config.clone() }
+}
+
+pub fn autosave_enabled(config: &Config) -> bool {
+    config.capture.is_app()
+}
+
+pub fn autosave_length_enabled(config: &Config) -> bool {
+    config.capture.autosave_armed()
 }
 
 pub fn needs_restart(field: Field) -> bool {
@@ -229,5 +283,42 @@ mod tests {
         assert!(needs_restart(Field::Source));
         assert!(!needs_restart(Field::Microphone));
         assert!(!needs_restart(Field::ClipLength));
+        assert!(!needs_restart(Field::Autosave));
+        assert!(!needs_restart(Field::AutosaveLength));
+    }
+
+    #[test]
+    fn autosave_length_maps_to_seconds() {
+        let c = Config::default();
+        assert_eq!(selected(&c, Field::AutosaveLength), Some(2));
+        assert_eq!(labels(Field::AutosaveLength).len(), AUTOSAVE_SECONDS.len());
+        let ten = apply_seg(&c, Field::AutosaveLength, 3, NATIVE);
+        assert_eq!(ten.capture.autosave_seconds, 600);
+        let whole = apply_seg(&c, Field::AutosaveLength, 5, NATIVE);
+        assert_eq!(whole.capture.autosave_seconds, 0);
+        assert_eq!(selected(&whole, Field::AutosaveLength), Some(5));
+        assert_eq!(whole.capture.source, c.capture.source);
+    }
+
+    #[test]
+    fn autosave_length_never_exceeds_the_buffer() {
+        let short = Config { buffer: Buffer { minutes: 5 }, ..Config::default() };
+        let c = apply_seg(&short, Field::AutosaveLength, 4, NATIVE);
+        assert_eq!(c.capture.autosave_seconds, 300);
+        let fifteen = apply_seg(&Config::default(), Field::AutosaveLength, 4, NATIVE);
+        let shrunk = apply_seg(&fifteen, Field::Buffer, 0, NATIVE);
+        assert_eq!(shrunk.capture.autosave_seconds, 300);
+        let whole = apply_seg(&Config::default(), Field::AutosaveLength, 5, NATIVE);
+        assert_eq!(apply_seg(&whole, Field::Buffer, 0, NATIVE).capture.autosave_seconds, 0);
+    }
+
+    #[test]
+    fn autosave_switch_flips_only_the_toggle() {
+        let c = Config::default();
+        assert!(switch_value(&c, Field::Autosave));
+        let off = apply_switch(&c, Field::Autosave);
+        assert!(!off.capture.autosave_on_close);
+        assert!(off.capture.same_target(&c.capture));
+        assert_eq!(off.capture.autosave_seconds, c.capture.autosave_seconds);
     }
 }

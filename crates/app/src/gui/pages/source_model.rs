@@ -118,7 +118,7 @@ pub fn capture_for(row: SourceRow, lists: &SourceLists) -> Option<Capture> {
 }
 
 pub fn apply_row(config: &Config, row: SourceRow, lists: &SourceLists) -> Option<Config> {
-    capture_for(row, lists).map(|capture| Config { capture, ..config.clone() })
+    capture_for(row, lists).map(|target| Config { capture: config.capture.with_target(&target), ..config.clone() })
 }
 
 #[cfg(test)]
@@ -197,5 +197,18 @@ mod tests {
         assert_eq!(app.capture, Capture::window("cs2.exe", "Counter-Strike 2"));
         assert_eq!(app.video, base.video);
         assert_eq!(apply_row(&base, SourceRow::App(42), &lists), None);
+    }
+
+    #[test]
+    fn picking_a_source_keeps_autosave_choices() {
+        let lists = lists();
+        let base = Config {
+            capture: Capture { autosave_on_close: false, autosave_seconds: 0, ..Capture::primary() },
+            ..Config::default()
+        };
+        let app = apply_row(&base, SourceRow::App(0), &lists).expect("app");
+        assert!(app.capture.is_app());
+        assert!(!app.capture.autosave_on_close);
+        assert_eq!(app.capture.autosave_seconds, 0);
     }
 }

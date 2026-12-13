@@ -1,5 +1,5 @@
 use super::settings_controls::{control_width, draw_control};
-use super::settings_model::needs_restart;
+use super::settings_model::{autosave_enabled, autosave_length_enabled, needs_restart};
 use super::source_model::{NOT_RUNNING, SourceView};
 use crate::config::Config;
 use crate::gui::format;
@@ -8,8 +8,8 @@ use crate::gui::gfx::{Align, TextStyle};
 use crate::gui::model::StatusModel;
 use crate::gui::scroll::{self, Scroll};
 use crate::gui::tokens::{
-    BORDER, LABEL_COL_W, PAGE_PAD_X, PAGE_PAD_Y, RADIUS_CARD, ROW_MIN_H, SECTION_GAP, SETTINGS_MAX_W, SURFACE, TEXT,
-    TEXT_MUTED,
+    BORDER, CONTROL_H, LABEL_COL_W, PAGE_PAD_X, PAGE_PAD_Y, RADIUS_CARD, ROW_MIN_H, SECTION_GAP, SETTINGS_MAX_W, SURFACE, TEXT,
+    TEXT_FAINT, TEXT_MUTED,
 };
 use crate::gui::ui::{Field, Frame, ScrollId};
 
@@ -17,6 +17,9 @@ const RESTART_NOTE: &str = "The replay buffer restarts to apply this.";
 const ROW_PAD_X: f32 = 16.0;
 const ROW_PAD_Y: f32 = 10.0;
 const NOTE_H: f32 = 22.0;
+const STACK_GAP: f32 = 10.0;
+const AUTOSAVE_HELPER: &str = "Only when recording an application";
+const PICK_APP_HELPER: &str = "Pick an application above to use this";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Control {
@@ -24,6 +27,8 @@ pub enum Control {
     Switch(Field),
     Encoder,
     Source,
+    Autosave,
+    AutosaveLength,
     Shortcut,
     Folder,
     Deck,
@@ -39,6 +44,8 @@ impl Control {
             Control::Seg(f) | Control::Switch(f) => Some(*f),
             Control::Encoder => Some(Field::Encoder),
             Control::Source => Some(Field::Source),
+            Control::Autosave => Some(Field::Autosave),
+            Control::AutosaveLength => Some(Field::AutosaveLength),
             _ => None,
         }
     }
@@ -48,6 +55,7 @@ struct Row {
     label: &'static str,
     helper: Option<String>,
     control: Control,
+    disabled: bool,
 }
 
 struct Section {
@@ -56,11 +64,24 @@ struct Section {
 }
 
 fn row(label: &'static str, control: Control) -> Row {
-    Row { label, helper: None, control }
+    Row { label, helper: None, control, disabled: false }
 }
 
 fn helped(label: &'static str, helper: String, control: Control) -> Row {
-    Row { label, helper: Some(helper), control }
+    Row { label, helper: Some(helper), control, disabled: false }
+}
+
+fn autosave_rows(config: &Config) -> [Row; 2] {
+    let app = autosave_enabled(config);
+    let toggle_helper = if app { AUTOSAVE_HELPER } else { PICK_APP_HELPER };
+    [
+        Row { disabled: !app, ..helped("Save when the app closes", toggle_helper.to_string(), Control::Autosave) },
+        Row {
+            helper: (!app).then(|| PICK_APP_HELPER.to_string()),
+            disabled: !autosave_length_enabled(config),
+            ..row("Clip length", Control::AutosaveLength)
+        },
+    ]
 }
 
 #[derive(Default)]
@@ -87,11 +108,14 @@ fn sections(config: &Config) -> Vec<Section> {
         "Uses about {:.1} GB of disk space",
         format::buffer_gb(config.video.bitrate_kbps, config.buffer.minutes)
     );
+    let [autosave, autosave_length] = autosave_rows(config);
     vec![
         Section {
             title: "Recording",
             rows: vec![
                 helped("Record", "What Hindsight captures".to_string(), Control::Source),
+                autosave,
+                autosave_length,
                 row("Resolution", Control::Seg(Field::Resolution)),
                 row("Frame rate", Control::Seg(Field::FrameRate)),
                 helped("Quality", quality, Control::Seg(Field::Quality)),
@@ -134,6 +158,8 @@ fn sections(config: &Config) -> Vec<Section> {
 
 struct RowGeometry {
     main_h: f32,
+    label_h: f32,
+    stacked: bool,
     note_below: bool,
     note: bool,
     sub: Option<&'static str>,
@@ -145,13 +171,16 @@ fn sub_line(row: &Row, ctx: &SettingsContext) -> Option<&'static str> {
 
 fn measure_row(f: &mut Frame, row: &Row, page: &SettingsPage, column_w: f32, ctx: &SettingsContext) -> RowGeometry {
     let label_h = if row.helper.is_some() { 36.0 } else { 20.0 };
-    let main_h = f.px((label_h + 2.0 * ROW_PAD_Y).max(ROW_MIN_H));
-    let note = row.control.field().is_some_and(|field| needs_restart(field) && page.note == Some(field));
-    let note_below = note && {
-        let need = control_width(f, &row.control) + f.px(12.0) + f.c.text_width(RESTART_NOTE, TextStyle::Small);
-        need > column_w
+    let control_w = control_width(f, &row.control);
+    let stacked = control_w > column_w;
+    let main_h = if stacked {
+        f.px(label_h + STACK_GAP + CONTROL_H + 2.0 * ROW_PAD_Y)
+    } else {
+        f.px((label_h + 2.0 * ROW_PAD_Y).max(ROW_MIN_H))
     };
-    RowGeometry { main_h, note_below, note, sub: sub_line(row, ctx) }
+    let note = row.control.field().is_some_and(|field| needs_restart(field) && page.note == Some(field));
+    let note_below = note && (stacked || control_w + f.px(12.0) + f.c.text_width(RESTART_NOTE, TextStyle::Small) > column_w);
+    RowGeometry { main_h, label_h, stacked, note_below, note, sub: sub_line(row, ctx) }
 }
 
 impl RowGeometry {
@@ -208,31 +237,46 @@ fn draw_section(f: &mut Frame, section: &Section, x: f32, y: f32, w: f32, ctx: &
     card_y + card_h
 }
 
-fn draw_row(f: &mut Frame, row: &Row, g: &RowGeometry, r: Rect, column_x: f32, ctx: &SettingsContext, page: &SettingsPage) {
-    let label_x = r.x + f.px(ROW_PAD_X);
-    let label_w = f.px(LABEL_COL_W);
-    let cy = (r.y + g.main_h / 2.0).round();
+fn row_anchors(f: &Frame, g: &RowGeometry, r: Rect, column_x: f32) -> (f32, f32, f32) {
+    if !g.stacked {
+        let cy = (r.y + g.main_h / 2.0).round();
+        return (cy, cy, column_x);
+    }
+    let block = f.px(g.label_h);
+    let label_cy = (r.y + f.px(ROW_PAD_Y) + block / 2.0).round();
+    let cy = (r.y + f.px(ROW_PAD_Y) + block + f.px(STACK_GAP) + f.px(CONTROL_H) / 2.0).round();
+    (label_cy, cy, r.x + f.px(ROW_PAD_X))
+}
+
+fn draw_label(f: &mut Frame, row: &Row, x: f32, cy: f32) {
+    let w = f.px(LABEL_COL_W);
+    let (label_color, helper_color) = if row.disabled { (TEXT_FAINT, TEXT_FAINT) } else { (TEXT, TEXT_MUTED) };
     match &row.helper {
         Some(helper) => {
             let top = cy - f.px(18.0);
-            f.c.text(row.label, TextStyle::Body, TEXT, Rect::new(label_x, top, label_w, f.px(20.0)), Align::Left);
-            let helper_r = Rect::new(label_x, top + f.px(20.0), label_w, f.px(16.0));
-            f.c.text(helper, TextStyle::Small, TEXT_MUTED, helper_r, Align::Left);
+            f.c.text(row.label, TextStyle::Body, label_color, Rect::new(x, top, w, f.px(20.0)), Align::Left);
+            let helper_r = Rect::new(x, top + f.px(20.0), w, f.px(16.0));
+            f.c.text(helper, TextStyle::Small, helper_color, helper_r, Align::Left);
         }
-        None => f.c.text(row.label, TextStyle::Body, TEXT, Rect::new(label_x, cy - f.px(10.0), label_w, f.px(20.0)), Align::Left),
+        None => f.c.text(row.label, TextStyle::Body, label_color, Rect::new(x, cy - f.px(10.0), w, f.px(20.0)), Align::Left),
     }
-    let column_w = r.right() - f.px(ROW_PAD_X) - column_x;
-    let right = draw_control(f, &row.control, column_x, cy, column_w, ctx, page);
+}
+
+fn draw_row(f: &mut Frame, row: &Row, g: &RowGeometry, r: Rect, column_x: f32, ctx: &SettingsContext, page: &SettingsPage) {
+    let (label_cy, cy, control_x) = row_anchors(f, g, r, column_x);
+    draw_label(f, row, r.x + f.px(ROW_PAD_X), label_cy);
+    let column_w = r.right() - f.px(ROW_PAD_X) - control_x;
+    let right = draw_control(f, &row.control, control_x, cy, column_w, ctx, page);
     let mut below_y = cy + f.px(18.0);
     if let Some(sub) = g.sub {
-        f.c.text(sub, TextStyle::Small, TEXT_MUTED, Rect::new(column_x, below_y, column_w, f.px(18.0)), Align::Left);
+        f.c.text(sub, TextStyle::Small, TEXT_MUTED, Rect::new(control_x, below_y, column_w, f.px(18.0)), Align::Left);
         below_y += f.px(NOTE_H);
     }
     if !g.note {
         return;
     }
     let note_r = if g.note_below {
-        Rect::new(column_x, below_y, column_w, f.px(18.0))
+        Rect::new(control_x, below_y, column_w, f.px(18.0))
     } else {
         let nx = right + f.px(12.0);
         Rect::new(nx, cy - f.px(9.0), (r.right() - f.px(ROW_PAD_X) - nx).max(0.0), f.px(18.0))
@@ -253,7 +297,7 @@ mod tests {
     #[test]
     fn helpers_show_estimates() {
         let all = sections(&Config::default());
-        assert_eq!(all[0].rows[3].helper.as_deref(), Some("About 1.7 GB per 15 minutes"));
+        assert_eq!(all[0].rows[5].helper.as_deref(), Some("About 1.7 GB per 15 minutes"));
         assert_eq!(all[1].rows[0].helper.as_deref(), Some("Uses about 1.9 GB of disk space"));
     }
 
@@ -271,5 +315,46 @@ mod tests {
         assert_eq!(Control::Source.field(), Some(Field::Source));
         assert_eq!(Control::Encoder.field(), Some(Field::Encoder));
         assert_eq!(Control::Logs.field(), None);
+        assert_eq!(Control::Autosave.field(), Some(Field::Autosave));
+    }
+
+    fn app_config() -> Config {
+        Config { capture: crate::config::Capture::window("valorant.exe", "VALORANT"), ..Config::default() }
+    }
+
+    #[test]
+    fn autosave_rows_follow_the_record_row() {
+        let all = sections(&app_config());
+        let rows = &all[0].rows;
+        assert_eq!(rows[1].label, "Save when the app closes");
+        assert_eq!(rows[1].helper.as_deref(), Some("Only when recording an application"));
+        assert_eq!(rows[1].control, Control::Autosave);
+        assert!(!rows[1].disabled);
+        assert_eq!(rows[2].label, "Clip length");
+        assert_eq!(rows[2].control, Control::AutosaveLength);
+        assert_eq!(rows[2].helper, None);
+        assert!(!rows[2].disabled);
+    }
+
+    #[test]
+    fn screen_target_disables_both_autosave_rows() {
+        let all = sections(&Config::default());
+        let rows = &all[0].rows;
+        assert!(rows[1].disabled && rows[2].disabled);
+        assert_eq!(rows[1].helper.as_deref(), Some("Pick an application above to use this"));
+        assert_eq!(rows[2].helper.as_deref(), Some("Pick an application above to use this"));
+    }
+
+    #[test]
+    fn toggle_off_disables_only_the_clip_length() {
+        let base = app_config();
+        let off = Config {
+            capture: crate::config::Capture { autosave_on_close: false, ..base.capture.clone() },
+            ..base
+        };
+        let all = sections(&off);
+        assert!(!all[0].rows[1].disabled);
+        assert!(all[0].rows[2].disabled);
+        assert_eq!(all[0].rows[2].helper, None);
     }
 }

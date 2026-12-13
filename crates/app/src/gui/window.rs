@@ -115,6 +115,11 @@ impl MainWindow {
         self.update(|s| s.set_config(config));
     }
 
+    #[cfg(test)]
+    pub fn show_page(&self, page: super::ui::Page) {
+        self.update(|s| s.activate(super::ui::Id::Nav(page)));
+    }
+
     pub fn refresh_clips(&self) {
         self.update(WindowState::refresh_clips);
     }

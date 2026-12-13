@@ -7,6 +7,12 @@ pub struct Notice {
     pub body: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SaveReason {
+    Manual,
+    AppClosed { target: String },
+}
+
 pub fn clock(seconds: u32) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
@@ -31,7 +37,7 @@ pub fn size(bytes: u64) -> String {
     }
 }
 
-pub fn save_succeeded(outcome: &SaveOutcome, requested: u32, bytes: Option<u64>) -> Notice {
+pub fn save_succeeded(outcome: &SaveOutcome, requested: u32, bytes: Option<u64>, reason: &SaveReason) -> Notice {
     let name = outcome
         .path
         .file_name()
@@ -44,10 +50,15 @@ pub fn save_succeeded(outcome: &SaveOutcome, requested: u32, bytes: Option<u64>)
     if outcome.truncated && outcome.seconds < requested {
         body.push_str(&format!("\nOnly {} was recorded so far.", clock(outcome.seconds)));
     }
-    Notice {
-        title: format!("Clip saved \u{00B7} {}", clock(outcome.seconds)),
-        body,
-    }
+    let title = match reason {
+        SaveReason::Manual => format!("Clip saved \u{00B7} {}", clock(outcome.seconds)),
+        SaveReason::AppClosed { target } => format!("Auto-saved \u{00B7} {target} closed"),
+    };
+    Notice { title, body }
+}
+
+pub fn autosaved_summary(seconds: u32) -> String {
+    format!("Saved {} when it closed \u{00B7} recording starts when it opens", clock(seconds))
 }
 
 pub fn recorder_line(status: &RecorderStatus, height: u32) -> String {
@@ -150,15 +161,36 @@ mod tests {
 
     #[test]
     fn success_notice_names_file_and_size() {
-        let n = save_succeeded(&outcome(900, false), 900, Some(1_720_000_000));
+        let n = save_succeeded(&outcome(900, false), 900, Some(1_720_000_000), &SaveReason::Manual);
         assert_eq!(n.title, "Clip saved \u{00B7} 15:00");
         assert_eq!(n.body, "Hindsight 2026-12-13 17-42-10 (15m).mp4 \u{00B7} 1.72 GB");
     }
 
     #[test]
     fn truncated_notice_explains_shorter_clip() {
-        let n = save_succeeded(&outcome(192, true), 900, None);
+        let n = save_succeeded(&outcome(192, true), 900, None, &SaveReason::Manual);
         assert!(n.body.ends_with("Only 3:12 was recorded so far."));
+    }
+
+    #[test]
+    fn auto_save_notice_names_the_closed_app() {
+        let reason = SaveReason::AppClosed { target: "Valorant".into() };
+        let n = save_succeeded(&outcome(300, false), 300, Some(240_000_000), &reason);
+        assert_eq!(n.title, "Auto-saved \u{00B7} Valorant closed");
+        assert_eq!(n.body, "Hindsight 2026-12-13 17-42-10 (15m).mp4 \u{00B7} 240 MB");
+    }
+
+    #[test]
+    fn auto_save_notice_keeps_the_truncated_line() {
+        let reason = SaveReason::AppClosed { target: "Valorant".into() };
+        let n = save_succeeded(&outcome(95, true), 300, Some(240_000_000), &reason);
+        assert_eq!(n.title, "Auto-saved \u{00B7} Valorant closed");
+        assert_eq!(n.body, "Hindsight 2026-12-13 17-42-10 (15m).mp4 \u{00B7} 240 MB\nOnly 1:35 was recorded so far.");
+    }
+
+    #[test]
+    fn autosaved_summary_reads_naturally() {
+        assert_eq!(autosaved_summary(300), "Saved 5:00 when it closed \u{00B7} recording starts when it opens");
     }
 
     #[test]

@@ -30,6 +30,8 @@ pub enum Field {
     StartWithWindows,
     Encoder,
     Source,
+    Autosave,
+    AutosaveLength,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

@@ -170,8 +170,8 @@ impl Config {
         } else {
             self.server.port
         };
-        let (capture, capture_warning) = self.capture.sanitized();
-        warnings.extend(capture_warning);
+        let (capture, capture_warnings) = self.capture.sanitized_for(minutes);
+        warnings.extend(capture_warnings);
         let config = Self {
             video: Video {
                 fps,
@@ -318,7 +318,8 @@ mod tests {
         assert_eq!(clean.audio.bitrate_kbps, 160);
         assert_eq!(clean.hotkey.seconds, 120);
         assert_eq!(clean.server.port, 47811);
-        assert_eq!(warnings.len(), 4);
+        assert_eq!(clean.capture.autosave_seconds, 120);
+        assert_eq!(warnings.len(), 5);
     }
 
     #[test]

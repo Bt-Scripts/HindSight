@@ -8,6 +8,7 @@ use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, 
 use super::fake_sources::FakeSources;
 use super::model::{ClipItem, ClipsBackend, LinkState, RecorderState, StatusModel, Thumb, VideoFactory, VideoSurface};
 use super::state::WindowParams;
+use super::ui::Page;
 use super::window::MainWindow;
 use crate::config::{Capture, Config};
 
@@ -53,20 +54,23 @@ fn preview_config() -> Config {
         "app" => Capture::window("valorant.exe", "VALORANT"),
         _ => Capture::primary(),
     };
-    Config { capture, ..Config::default() }
+    let autosave_on_close = env("HINDSIGHT_PREVIEW_AUTOSAVE") != "off";
+    Config { capture: Capture { autosave_on_close, ..capture }, ..Config::default() }
 }
 
 fn preview_status() -> StatusModel {
     let (state, target) = match env("HINDSIGHT_PREVIEW_STATE").as_str() {
-        "waiting" => (RecorderState::Waiting, "Apex Legends"),
+        "waiting" | "autosaved" => (RecorderState::Waiting, "Apex Legends"),
         _ => (RecorderState::Recording, "Primary screen"),
     };
+    let autosaved = (env("HINDSIGHT_PREVIEW_STATE") == "autosaved").then_some(300);
     StatusModel {
         state,
         target: target.to_string(),
         summary: "1080p60 \u{00B7} NVENC \u{00B7} last 15 min".to_string(),
         shortcut: "Ctrl+Shift+F9".to_string(),
         stream_deck: LinkState::Waiting,
+        autosaved,
     }
 }
 
@@ -87,6 +91,9 @@ fn preview_window() {
         on_command: Box::new(|command| eprintln!("preview command: {command:?}")),
     };
     let window = MainWindow::open(params).expect("opening the preview window");
+    if env("HINDSIGHT_PREVIEW_PAGE") == "settings" {
+        window.show_page(Page::Settings);
+    }
     eprintln!("preview pid {}", std::process::id());
     let deadline = Instant::now() + Duration::from_secs(PREVIEW_SECONDS);
     let mut msg = MSG::default();

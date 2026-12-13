@@ -7,6 +7,7 @@ use crate::gui::tokens::{
 };
 use crate::gui::ui::{Frame, Id, Page};
 use crate::gui::widgets::{self, Button, Kind};
+use crate::notice;
 
 const BRAND_PAD: f32 = 20.0;
 const MARK: f32 = 22.0;
@@ -31,6 +32,13 @@ pub fn summary_line(status: &StatusModel) -> String {
         RecorderState::Waiting => WAITING_SUMMARY.to_string(),
         RecorderState::Recording if !status.target.is_empty() => format!("{} \u{00B7} {}", status.target, status.summary),
         _ => status.summary.clone(),
+    }
+}
+
+pub fn autosaved_line(status: &StatusModel) -> Option<String> {
+    match (status.state, status.autosaved) {
+        (RecorderState::Waiting, Some(seconds)) => Some(notice::autosaved_summary(seconds)),
+        _ => None,
     }
 }
 
@@ -98,7 +106,10 @@ fn status_block(f: &mut Frame, r: Rect, status: &StatusModel) {
     let label_r = Rect::new(label_x, line1.y, w - f.px(16.0), line1.h);
     f.c.text(&state_label(status), TextStyle::Strong, TEXT, label_r, Align::Left);
     let summary = Rect::new(x, line1.bottom() + f.px(2.0), w, f.px(16.0));
-    f.c.text(&summary_line(status), TextStyle::Small, TEXT_MUTED, summary, Align::Left);
+    let text = autosaved_line(status)
+        .filter(|line| f.c.text_width(line, TextStyle::Small) <= w)
+        .unwrap_or_else(|| summary_line(status));
+    f.c.text(&text, TextStyle::Small, TEXT_MUTED, summary, Align::Left);
     let running = is_running(status.state);
     let save_y = summary.bottom() + f.px(12.0);
     let save = Button::new("Save clip", Kind::Primary).hint(&status.shortcut).enabled(can_save(status.state));
@@ -121,7 +132,20 @@ mod tests {
             summary: "1080p60 \u{00B7} NVENC \u{00B7} last 15 min".to_string(),
             shortcut: "Ctrl+Shift+F9".to_string(),
             stream_deck: LinkState::Off,
+            autosaved: None,
         }
+    }
+
+    #[test]
+    fn autosaved_line_only_shows_while_waiting() {
+        let waiting = StatusModel { autosaved: Some(300), ..status(RecorderState::Waiting, "Valorant") };
+        assert_eq!(
+            autosaved_line(&waiting).as_deref(),
+            Some("Saved 5:00 when it closed \u{00B7} recording starts when it opens")
+        );
+        let recording = StatusModel { autosaved: Some(300), ..status(RecorderState::Recording, "Valorant") };
+        assert_eq!(autosaved_line(&recording), None);
+        assert_eq!(autosaved_line(&status(RecorderState::Waiting, "Valorant")), None);
     }
 
     #[test]

@@ -1,13 +1,13 @@
 use super::settings::{Control, SettingsContext, SettingsPage};
-use super::settings_model::{encoder_label, labels, selected, switch_value};
+use super::settings_model::{autosave_enabled, autosave_length_enabled, encoder_label, labels, selected, switch_value};
 use super::source_picker;
 use crate::gui::format;
 use crate::gui::gfx::{Align, Icon, TextStyle};
 use crate::gui::geom::Rect;
 use crate::gui::model::LinkState;
 use crate::gui::tokens::{ACCENT, BG, SUCCESS, SURFACE, TEXT, TEXT_FAINT, TEXT_MUTED, WARNING};
-use crate::gui::ui::{Frame, Id};
-use crate::gui::widgets::{self, Button, Kind};
+use crate::gui::ui::{Field, Frame, Id};
+use crate::gui::widgets::{self, Button, Kind, SegLook};
 use crate::plugin_install;
 
 const ENCODER_W: f32 = 300.0;
@@ -17,7 +17,8 @@ const GAP: f32 = 12.0;
 pub fn control_width(f: &mut Frame, control: &Control) -> f32 {
     match control {
         Control::Seg(field) => widgets::segmented_width(f, labels(*field)),
-        Control::Switch(_) => f.px(36.0),
+        Control::AutosaveLength => widgets::segmented_width(f, labels(Field::AutosaveLength)),
+        Control::Switch(_) | Control::Autosave => f.px(36.0),
         Control::Encoder | Control::Source => f.px(ENCODER_W),
         _ => 0.0,
     }
@@ -30,6 +31,16 @@ pub fn draw_control(f: &mut Frame, control: &Control, x: f32, cy: f32, w: f32, c
             widgets::segmented(f, *field, x, cy, labels(*field), current, BG).right()
         }
         Control::Switch(field) => widgets::toggle(f, Id::Switch(*field), x, cy, switch_value(ctx.config, *field)).right(),
+        Control::Autosave => {
+            let on = switch_value(ctx.config, Field::Autosave);
+            widgets::toggle_with(f, Id::Switch(Field::Autosave), x, cy, on, autosave_enabled(ctx.config)).right()
+        }
+        Control::AutosaveLength => {
+            let field = Field::AutosaveLength;
+            let current = selected(ctx.config, field).unwrap_or(usize::MAX);
+            let look = SegLook { selected: current, track: BG, enabled: autosave_length_enabled(ctx.config) };
+            widgets::segmented_with(f, field, x, cy, labels(field), look).right()
+        }
         Control::Encoder => {
             let r = widgets::control_rect(f, x, cy, f.px(ENCODER_W));
             widgets::dropdown(f, Id::Encoder, r, encoder_label(ctx.config.video.encoder), ctx.encoder_open, BG);

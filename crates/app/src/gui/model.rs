@@ -99,6 +99,7 @@ pub struct StatusModel {
     pub summary: String,
     pub shortcut: String,
     pub stream_deck: LinkState,
+    pub autosaved: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

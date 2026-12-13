@@ -67,6 +67,7 @@ impl App {
             summary,
             shortcut: self.config.hotkey.keys.clone(),
             stream_deck: LinkState::from_flags(self.server.is_some(), false),
+            autosaved: self.autosaved_seconds(),
         }
     }
 
@@ -98,7 +99,7 @@ impl App {
 
     pub(super) fn handle_command(&mut self, command: UiCommand) {
         match command {
-            UiCommand::SaveClip => self.request_save(self.config.hotkey.seconds),
+            UiCommand::SaveClip => self.save_manual(),
             UiCommand::TogglePause => self.toggle_pause(),
             UiCommand::InstallPlugin => self.install_plugin(),
             UiCommand::CopyToken => self.copy_token(),
@@ -145,13 +146,18 @@ impl App {
         if previous.general.clips_dir != self.config.general.clips_dir {
             self.clips_dir_changed();
         }
-        if recorder_settings_differ(&previous, &self.config) {
-            self.restart_recorder();
-        }
+        self.apply_capture_change(capture_change(&previous, &self.config));
         if let Some(window) = &self.window {
             window.set_config(self.config.clone());
         }
         self.push_window_status();
+    }
+
+    fn apply_capture_change(&mut self, change: CaptureChange) {
+        match change {
+            CaptureChange::None => {}
+            CaptureChange::TargetOnly | CaptureChange::Restart => self.restart_recorder(),
+        }
     }
 
     fn clips_dir_changed(&mut self) {
@@ -191,8 +197,20 @@ impl App {
     }
 }
 
-fn recorder_settings_differ(a: &Config, b: &Config) -> bool {
-    a.video != b.video || a.audio != b.audio || a.buffer != b.buffer || a.capture != b.capture
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CaptureChange {
+    None,
+    TargetOnly,
+    Restart,
+}
+
+fn capture_change(a: &Config, b: &Config) -> CaptureChange {
+    let pipeline = a.video != b.video || a.audio != b.audio || a.buffer != b.buffer;
+    match (pipeline, a.capture.same_target(&b.capture)) {
+        (true, _) => CaptureChange::Restart,
+        (false, false) => CaptureChange::TargetOnly,
+        (false, true) => CaptureChange::None,
+    }
 }
 
 pub(super) fn target_label(capture: &Capture) -> String {
@@ -220,18 +238,29 @@ mod tests {
         let base = Config::default();
         let mut hotkey_only = base.clone();
         hotkey_only.hotkey.seconds = 30;
-        assert!(!recorder_settings_differ(&base, &hotkey_only));
+        assert_eq!(capture_change(&base, &hotkey_only), CaptureChange::None);
         let mut fps = base.clone();
         fps.video.fps = 30;
-        assert!(recorder_settings_differ(&base, &fps));
+        assert_eq!(capture_change(&base, &fps), CaptureChange::Restart);
         let mut mic = base.clone();
         mic.audio.microphone = true;
-        assert!(recorder_settings_differ(&base, &mic));
+        assert_eq!(capture_change(&base, &mic), CaptureChange::Restart);
         let mut buffer = base.clone();
         buffer.buffer.minutes = 5;
-        assert!(recorder_settings_differ(&base, &buffer));
+        assert_eq!(capture_change(&base, &buffer), CaptureChange::Restart);
         let source = Config { capture: Capture::window("valorant.exe", "VALORANT"), ..base.clone() };
-        assert!(recorder_settings_differ(&base, &source));
+        assert_eq!(capture_change(&base, &source), CaptureChange::TargetOnly);
+        let both = Config { video: fps.video.clone(), ..source };
+        assert_eq!(capture_change(&base, &both), CaptureChange::Restart);
+    }
+
+    #[test]
+    fn autosave_settings_do_not_restart_the_recorder() {
+        let base = Config { capture: Capture::window("valorant.exe", "VALORANT"), ..Config::default() };
+        let off = Config { capture: Capture { autosave_on_close: false, ..base.capture.clone() }, ..base.clone() };
+        assert_eq!(capture_change(&base, &off), CaptureChange::None);
+        let whole = Config { capture: Capture { autosave_seconds: 0, ..base.capture.clone() }, ..base.clone() };
+        assert_eq!(capture_change(&base, &whole), CaptureChange::None);
     }
 
     #[test]

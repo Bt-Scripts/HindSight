@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use hindsight_core::control::{self, ControlHandler, SaveFailure, SaveOutcome, ServerConfig, ServerHandle};
 use hindsight_core::encode::EncoderPreference;
-use hindsight_core::recorder::{Recorder, RecorderConfig, RecorderError, RecorderState};
+use hindsight_core::recorder::{Recorder, RecorderConfig, RecorderError, RecorderState, RecorderStatus};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
@@ -10,12 +10,14 @@ use windows::Win32::Foundation::HWND;
 use crate::bridge::RecorderBridge;
 use crate::config::{Config, EncoderChoice};
 use crate::gui::{MainWindow, UiCommand};
-use crate::notice::{self, Notice};
+use crate::notice::{self, Notice, SaveReason};
 use crate::paths::AppPaths;
 use crate::ui::tray::{MenuEntry, Tray, TrayState};
 use crate::ui::{self, UiEvent, UiNotifier, theme};
 use crate::{autostart, hotkey, shell};
 
+mod autosave;
+mod saving;
 mod window_link;
 
 const CMD_SAVE: u32 = 100;
@@ -29,6 +31,7 @@ const OPEN_WINDOW_ENV: &str = "HINDSIGHT_OPEN_WINDOW";
 pub enum AppEvent {
     SaveFinished {
         requested: u32,
+        reason: SaveReason,
         result: Result<SaveOutcome, SaveFailure>,
     },
     RecorderStarted(Result<Recorder, RecorderError>),
@@ -56,6 +59,8 @@ pub struct App {
     recorder: Option<Recorder>,
     hotkey_active: bool,
     saving: bool,
+    pending_save: Option<saving::PendingSave>,
+    autosave: autosave::AutosaveWatch,
     click: ClickAction,
     window: Option<MainWindow>,
     library: Option<std::rc::Rc<crate::library_link::ClipLibrary>>,
@@ -77,6 +82,8 @@ impl App {
             recorder: None,
             hotkey_active: false,
             saving: false,
+            pending_save: None,
+            autosave: autosave::AutosaveWatch::default(),
             click: ClickAction::None,
             window: None,
             library: None,
@@ -149,17 +156,10 @@ impl App {
     }
 
     fn refresh_status(&mut self) {
-        let (state, line) = match &self.recorder {
-            Some(recorder) => {
-                let status = recorder.status();
-                let state = match status.state {
-                    RecorderState::Recording => TrayState::Recording,
-                    RecorderState::Paused => TrayState::Paused,
-                    RecorderState::Error(_) => TrayState::Error,
-                    RecorderState::Starting | RecorderState::Restarting => TrayState::Idle,
-                };
-                (state, notice::recorder_line(&status, self.config.video.height))
-            }
+        let status = self.recorder.as_ref().map(Recorder::status);
+        self.watch_autosave(status.as_ref());
+        let (state, line) = match &status {
+            Some(status) => (tray_state(status), notice::recorder_line(status, self.config.video.height)),
             None => (TrayState::Idle, "Starting recorder".to_string()),
         };
         log_failure("updating tray", self.tray.set_state(state, &format!("Hindsight \u{00B7} {line}")));
@@ -171,6 +171,7 @@ impl App {
     }
 
     fn restart_recorder(&mut self) {
+        self.autosave = self.autosave.suppressed(None);
         self.bridge.detach();
         if let Some(recorder) = self.recorder.take() {
             recorder.stop();
@@ -221,7 +222,7 @@ impl App {
                 Notice { title: "Hindsight is already running".into(), body: "Find it in the system tray.".into() },
                 ClickAction::None,
             ),
-            UiEvent::Hotkey(id) if id == hotkey::SAVE_HOTKEY_ID => self.request_save(self.config.hotkey.seconds),
+            UiEvent::Hotkey(id) if id == hotkey::SAVE_HOTKEY_ID => self.save_manual(),
             UiEvent::Hotkey(_) => {}
             UiEvent::Wake => self.drain_events(),
             UiEvent::Tick => self.refresh_status(),
@@ -295,9 +296,10 @@ impl App {
     fn run_command(&mut self, command: u32) {
         match command {
             CMD_OPEN_WINDOW => self.open_window(),
-            CMD_SAVE => self.request_save(self.config.hotkey.seconds),
+            CMD_SAVE => self.save_manual(),
             CMD_PAUSE => self.toggle_pause(),
             CMD_QUIT => {
+                self.autosave = self.autosave.stopped();
                 self.window = None;
                 ui::quit(self.hwnd);
             }
@@ -305,28 +307,14 @@ impl App {
         }
     }
 
-    fn request_save(&mut self, seconds: u32) {
-        if self.saving {
-            return;
-        }
-        let bridge = Arc::clone(&self.bridge);
-        let notifier = self.notifier.clone();
-        let spawned = std::thread::Builder::new()
-            .name("save-request".into())
-            .spawn(move || {
-                let result = bridge.save_clip(seconds);
-                notifier.send(AppEvent::SaveFinished { requested: seconds, result });
-            });
-        match spawned {
-            Ok(_) => self.saving = true,
-            Err(e) => tracing::error!("starting save: {e}"),
-        }
+    fn save_manual(&mut self) {
+        self.request_save(self.config.hotkey.seconds, SaveReason::Manual);
     }
 
     fn drain_events(&mut self) {
         while let Ok(event) = self.events.try_recv() {
             match event {
-                AppEvent::SaveFinished { requested, result } => self.save_finished(requested, result),
+                AppEvent::SaveFinished { requested, reason, result } => self.save_finished(requested, reason, result),
                 AppEvent::RecorderStarted(result) => self.recorder_started(result),
                 AppEvent::ResumeFinished(Err(e)) => {
                     tracing::warn!("resume failed: {e}");
@@ -336,26 +324,6 @@ impl App {
                 AppEvent::Window(command) => self.handle_command(command),
                 AppEvent::ClipsChanged => self.clips_changed(),
                 AppEvent::ThumbnailsReady => self.thumbnails_ready(),
-            }
-        }
-    }
-
-    fn save_finished(&mut self, requested: u32, result: Result<SaveOutcome, SaveFailure>) {
-        self.saving = false;
-        match result {
-            Ok(outcome) => {
-                tracing::info!("clip saved: {}", outcome.path.display());
-                let bytes = std::fs::metadata(&outcome.path).ok().map(|m| m.len());
-                let shown = notice::save_succeeded(&outcome, requested, bytes);
-                if let Some(window) = &self.window {
-                    window.refresh_clips();
-                    window.thumbnails_updated();
-                }
-                self.notify(shown, ClickAction::Reveal(outcome.path));
-            }
-            Err(failure) => {
-                tracing::warn!("save failed: {:?} {}", failure.code, failure.message);
-                self.notify(notice::save_failed(&failure), ClickAction::OpenClips);
             }
         }
     }
@@ -384,6 +352,7 @@ impl App {
 
 impl Drop for App {
     fn drop(&mut self) {
+        self.autosave = self.autosave.stopped();
         if self.hotkey_active {
             hotkey::unregister(self.hwnd);
         }
@@ -395,6 +364,15 @@ impl Drop for App {
             server.stop();
             control::remove_connection_file(&self.paths.connection_file);
         }
+    }
+}
+
+fn tray_state(status: &RecorderStatus) -> TrayState {
+    match status.state {
+        RecorderState::Recording => TrayState::Recording,
+        RecorderState::Paused => TrayState::Paused,
+        RecorderState::Error(_) => TrayState::Error,
+        RecorderState::Starting | RecorderState::Restarting => TrayState::Idle,
     }
 }
 
