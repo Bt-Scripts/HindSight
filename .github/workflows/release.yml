@@ -1,0 +1,55 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: streamdeck-plugin/package-lock.json
+
+      - name: Check for code comments
+        run: cargo xtask check-comments
+
+      - name: Test
+        run: cargo test --workspace
+
+      - name: Build Stream Deck plugin and release exe
+        run: cargo xtask dist
+
+      - name: Pick release tag
+        id: tag
+        shell: pwsh
+        run: |
+          $version = (cargo pkgid -p hindsight).Split('@')[-1].Split('#')[-1]
+          "name=v$version-build.${{ github.run_number }}" >> $env:GITHUB_OUTPUT
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.name }}
+          name: Hindsight ${{ steps.tag.outputs.name }}
+          target_commitish: ${{ github.sha }}
+          files: target/release/hindsight.exe
+          generate_release_notes: true
+          make_latest: true
+          fail_on_unmatched_files: true
