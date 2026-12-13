@@ -14,10 +14,10 @@ use crate::buffer::layout::{load_sealed_metas, scan_sealed};
 use crate::buffer::select::{Selection, select};
 use crate::buffer::test_support::TempDir;
 
-struct Output {
-    data: Vec<u8>,
-    mp4: ParsedMp4,
-    stats: ClipStats,
+pub(super) struct Output {
+    pub data: Vec<u8>,
+    pub mp4: ParsedMp4,
+    pub stats: ClipStats,
 }
 
 fn metas(recording: &Recording) -> Vec<ChunkMeta> {
@@ -25,14 +25,10 @@ fn metas(recording: &Recording) -> Vec<ChunkMeta> {
 }
 
 fn select_all(recording: &Recording) -> Selection {
-    let end = recording
-        .video
-        .last()
-        .map_or(0, |v| v.pts + i64::from(v.duration));
-    select(&metas(recording), recording.live.as_ref(), end, 3600).unwrap()
+    select(&metas(recording), recording.live.as_ref(), 3600).unwrap()
 }
 
-fn render(dir: &Path, selection: &Selection) -> Output {
+pub(super) fn render(dir: &Path, selection: &Selection) -> Output {
     let plan = ClipPlan::build(selection, dir)
         .unwrap()
         .with_created_unix_secs(1_700_000_000);
@@ -43,7 +39,7 @@ fn render(dir: &Path, selection: &Selection) -> Output {
     Output { data, mp4, stats }
 }
 
-fn assert_samples(data: &[u8], track: &ParsedTrack, expected: &[&Timed]) {
+pub(super) fn assert_samples(data: &[u8], track: &ParsedTrack, expected: &[&Timed]) {
     let ranges = track.sample_ranges();
     assert_eq!(ranges.len(), expected.len());
     for ((offset, size), sample) in ranges.iter().zip(expected) {
@@ -232,12 +228,7 @@ fn requested_length_selects_a_keyframe_start_and_covers_the_request() {
     let recording = record(dir.path(), recipe, false);
     let sealed = load_sealed_metas(dir.path()).unwrap();
     assert_eq!(sealed.len(), 10);
-    let now = recording
-        .video
-        .last()
-        .map(|v| v.pts + i64::from(v.duration))
-        .unwrap();
-    let selection = select(&sealed, None, now, 7).unwrap();
+    let selection = select(&sealed, None, 7).unwrap();
     assert!(!selection.truncated);
     assert!(selection.covered_100ns() >= 7 * SECOND);
     let out = render(dir.path(), &selection);
@@ -250,23 +241,21 @@ fn requested_length_selects_a_keyframe_start_and_covers_the_request() {
 }
 
 #[test]
-fn only_the_newest_epoch_ends_up_in_the_clip() {
+fn an_older_epoch_with_another_format_stays_out_of_the_clip() {
     let dir = TempDir::new();
-    let old = record(dir.path(), Recipe::new(3, 1), false);
+    let mut old_recipe = Recipe::new(3, 1);
+    old_recipe.width = 1280;
+    let old = record(dir.path(), old_recipe, false);
     assert_eq!(old.indexes.len(), 3);
     let mut recipe = Recipe::new(2, 1);
     recipe.epoch = 2;
+    recipe.first_seq = 3;
     recipe.start_pts = 100 * SECOND;
     let new = record(dir.path(), recipe, false);
     assert_eq!(scan_sealed(dir.path()).unwrap().len(), 5);
     let sealed = load_sealed_metas(dir.path()).unwrap();
-    let now = new
-        .video
-        .last()
-        .map(|v| v.pts + i64::from(v.duration))
-        .unwrap();
-    let selection = select(&sealed, None, now, 600).unwrap();
-    assert_eq!(selection.epoch, 2);
+    let selection = select(&sealed, None, 600).unwrap();
+    assert_eq!(selection.epochs(), vec![2]);
     assert!(selection.truncated);
     let out = render(dir.path(), &selection);
     assert_samples(&out.data, &out.mp4.tracks[0], &all_video(&new));

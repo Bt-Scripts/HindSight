@@ -24,7 +24,6 @@ pub struct BufferState {
     open: Option<ChunkWriter>,
     open_bytes: u64,
     sealed: Vec<SealedChunk>,
-    latest_video_pts: Option<i64>,
 }
 
 impl BufferState {
@@ -35,7 +34,6 @@ impl BufferState {
             open: None,
             open_bytes: 0,
             sealed: Vec::new(),
-            latest_video_pts: None,
         }
     }
 
@@ -58,17 +56,13 @@ impl BufferState {
                 self.open_bytes = 0;
                 Ok(())
             }
-            Action::Video(sample) => {
-                self.append(
-                    TrackId::Video,
-                    &sample.data,
-                    sample.pts,
-                    sample.duration,
-                    sample.keyframe,
-                )?;
-                self.latest_video_pts = Some(sample.pts);
-                Ok(())
-            }
+            Action::Video(sample) => self.append(
+                TrackId::Video,
+                &sample.data,
+                sample.pts,
+                sample.duration,
+                sample.keyframe,
+            ),
             Action::Audio(sample) => self.append(
                 TrackId::Audio(sample.track),
                 &sample.data,
@@ -86,11 +80,7 @@ impl BufferState {
     }
 
     pub fn janitor(&mut self, retention_100ns: i64, pins: &PinSet) -> Vec<ChunkKey> {
-        let Some(newest) = self.sealed.last().map(|c| c.meta.end_pts) else {
-            return Vec::new();
-        };
-        let metas = self.metas();
-        let doomed = chunks_to_delete(&metas, newest, retention_100ns, pins);
+        let doomed = chunks_to_delete(&self.metas(), retention_100ns, pins);
         if !doomed.is_empty() {
             self.sealed
                 .retain(|c| doomed.binary_search(&c.meta.key).is_err());
@@ -103,21 +93,24 @@ impl BufferState {
         seconds: u32,
         pins: &PinSet,
     ) -> Result<(Selection, PinGuard), SelectError> {
-        let now = self.latest_video_pts.ok_or(SelectError::EmptyBuffer)?;
         let live = self.live();
-        let selection = select(&self.metas(), live.as_ref(), now, seconds)?;
+        let selection = select(&self.metas(), live.as_ref(), seconds)?;
         let guard = selection.pin(pins);
         Ok((selection, guard))
     }
 
-    pub fn available_seconds(&self) -> f64 {
-        let Some(now) = self.latest_video_pts else {
-            return 0.0;
-        };
+    pub fn recorded_seconds(&self) -> f64 {
         let live = self.live();
-        select(&self.metas(), live.as_ref(), now, u32::MAX).map_or(0.0, |selection| {
+        select(&self.metas(), live.as_ref(), u32::MAX).map_or(0.0, |selection| {
             selection.covered_100ns().max(0) as f64 / HUNDRED_NS_PER_SECOND as f64
         })
+    }
+
+    #[cfg(test)]
+    pub fn epochs_on_disk(&self) -> Vec<u32> {
+        let mut epochs: Vec<u32> = self.sealed.iter().map(|c| c.meta.key.epoch).collect();
+        epochs.dedup();
+        epochs
     }
 
     pub fn bytes(&self) -> u64 {
@@ -226,9 +219,9 @@ mod tests {
         }
     }
 
-    fn video(pts: i64, keyframe: bool) -> Action {
+    fn video(epoch: u32, pts: i64, keyframe: bool) -> Action {
         Action::Video(VideoSample {
-            epoch: 1,
+            epoch,
             pts,
             duration: SECOND as u32,
             keyframe,
@@ -238,15 +231,19 @@ mod tests {
     }
 
     fn fill(state: &mut BufferState, chunks: u64) {
-        for seq in 0..chunks {
-            let start = seq as i64 * 2 * SECOND;
+        fill_epoch(state, 1, 0..chunks, 0);
+    }
+
+    fn fill_epoch(state: &mut BufferState, epoch: u32, seqs: std::ops::Range<u64>, base_s: i64) {
+        for (n, seq) in seqs.enumerate() {
+            let start = (base_s + n as i64 * 2) * SECOND;
             let open = Action::Open {
-                epoch: 1,
+                epoch,
                 seq,
                 video: video_format(),
             };
             state.apply(open).unwrap();
-            state.apply(video(start, true)).unwrap();
+            state.apply(video(epoch, start, true)).unwrap();
             state
                 .apply(Action::Audio(AudioSample {
                     track: 0,
@@ -255,7 +252,7 @@ mod tests {
                     data: vec![1; 10],
                 }))
                 .unwrap();
-            state.apply(video(start + SECOND, false)).unwrap();
+            state.apply(video(epoch, start + SECOND, false)).unwrap();
         }
     }
 
@@ -266,7 +263,7 @@ mod tests {
         fill(&mut state, 3);
         assert_eq!(state.sealed_count(), 2);
         assert_eq!(state.bytes(), 3 * 210);
-        assert!((state.available_seconds() - 6.0).abs() < 1e-9);
+        assert!((state.recorded_seconds() - 6.0).abs() < 1e-9);
     }
 
     #[test]
@@ -276,7 +273,8 @@ mod tests {
         fill(&mut state, 6);
         state.apply(Action::Seal).unwrap();
         let pins = PinSet::new();
-        let guard = pins.pin(1, 0..=0);
+        let first = ChunkKey { epoch: 1, seq: 0 };
+        let guard = pins.pin(first..=first);
         let doomed = state.janitor(5 * SECOND, &pins);
         assert_eq!(doomed.iter().map(|k| k.seq).collect::<Vec<_>>(), vec![1, 2]);
         assert_eq!(state.sealed_count(), 4);
@@ -296,11 +294,38 @@ mod tests {
         ));
         fill(&mut state, 3);
         let (selection, guard) = state.select_and_pin(3, &pins).unwrap();
-        assert_eq!((selection.first_seq(), selection.last_seq()), (1, 2));
+        assert_eq!((selection.first.seq, selection.last.seq), (1, 2));
         assert!(selection.live.is_some());
         assert_eq!(pins.active_pins(), 1);
         drop(guard);
         assert_eq!(pins.active_pins(), 0);
+    }
+
+    #[test]
+    fn recorded_seconds_join_epochs_and_survive_the_gap() {
+        let dir = TempDir::new();
+        let mut state = BufferState::new(dir.path().to_path_buf(), vec![audio_format()]);
+        fill_epoch(&mut state, 1, 0..3, 0);
+        state.apply(Action::Seal).unwrap();
+        fill_epoch(&mut state, 2, 3..5, 300);
+        assert!((state.recorded_seconds() - 10.0).abs() < 1e-9);
+        assert_eq!(state.epochs_on_disk(), vec![1, 2]);
+        let (selection, _guard) = state.select_and_pin(60, &PinSet::new()).unwrap();
+        assert_eq!(selection.epochs(), vec![1, 2]);
+        assert!(selection.truncated);
+    }
+
+    #[test]
+    fn janitor_deletes_old_epochs_by_content() {
+        let dir = TempDir::new();
+        let mut state = BufferState::new(dir.path().to_path_buf(), vec![audio_format()]);
+        fill_epoch(&mut state, 1, 0..3, 0);
+        fill_epoch(&mut state, 2, 3..8, 500);
+        state.apply(Action::Seal).unwrap();
+        let doomed = state.janitor(6 * SECOND, &PinSet::new());
+        let epochs: Vec<u32> = doomed.iter().map(|k| k.epoch).collect();
+        assert_eq!(epochs, vec![1, 1, 1, 2, 2]);
+        assert_eq!(state.epochs_on_disk(), vec![2]);
     }
 
     #[test]

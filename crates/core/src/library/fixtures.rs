@@ -89,8 +89,7 @@ pub fn write_synthetic_clip(dir: &Path, name: &str, audio_tracks: usize, chunks:
     let metas: Vec<ChunkMeta> = (0..chunks as u64)
         .map(|seq| record_chunk(&chunk_dir, seq, audio_tracks, &mut audio_pts).meta())
         .collect();
-    let end = metas.last().map_or(0, |m| m.end_pts);
-    let selection = select(&metas, None, end, 3_600).unwrap();
+    let selection = select(&metas, None, 3_600).unwrap();
     let plan = ClipPlan::build(&selection, &chunk_dir).unwrap();
     let dest = dir.join(name);
     write_clip(&plan, &dest).unwrap();

@@ -60,11 +60,7 @@ impl RecorderConfig {
                 self.buffer_minutes
             ));
         }
-        if let CaptureTarget::Window { exe, .. } = &self.target
-            && exe.trim().is_empty()
-        {
-            return invalid("window target has no executable name".into());
-        }
+        validate_target(&self.target)?;
         if (self.desktop_audio || self.microphone)
             && !SUPPORTED_BITRATES_KBPS.contains(&self.audio_kbps)
         {
@@ -91,6 +87,15 @@ impl RecorderConfig {
 
     pub fn retention_100ns(&self) -> i64 {
         retention_100ns(self.buffer_minutes)
+    }
+}
+
+pub fn validate_target(target: &CaptureTarget) -> Result<(), RecorderError> {
+    match target {
+        CaptureTarget::Window { exe, .. } if exe.trim().is_empty() => Err(
+            RecorderError::InvalidConfig("window target has no executable name".into()),
+        ),
+        _ => Ok(()),
     }
 }
 
@@ -170,6 +175,24 @@ mod tests {
                 "{case:?}"
             );
         }
+    }
+
+    #[test]
+    fn retarget_validation_accepts_monitors_and_named_windows() {
+        assert!(validate_target(&CaptureTarget::PrimaryMonitor).is_ok());
+        let named = CaptureTarget::Window {
+            exe: "game.exe".into(),
+            title: String::new(),
+        };
+        assert!(validate_target(&named).is_ok());
+        let blank = CaptureTarget::Window {
+            exe: String::new(),
+            title: "Game".into(),
+        };
+        assert!(matches!(
+            validate_target(&blank),
+            Err(RecorderError::InvalidConfig(_))
+        ));
     }
 
     #[test]

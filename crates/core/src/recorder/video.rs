@@ -22,6 +22,7 @@ pub type Ready = Receiver<Result<(), RecorderError>>;
 pub enum VideoCommand {
     Pause(Reply),
     Resume(Reply),
+    Retarget(CaptureTarget, Reply),
     Stop,
 }
 
@@ -80,7 +81,7 @@ impl Supervisor {
     }
 
     fn start(&mut self) -> Result<Mode, RecorderError> {
-        match lookup(&self.shared.config.target) {
+        match lookup(&self.shared.target()) {
             Lookup::Found { source, label } => {
                 self.shared.set_target_label(label);
                 Ok(Mode::Running(self.build(source)?))
@@ -122,6 +123,10 @@ impl Supervisor {
                     let _ = reply.send(Ok(()));
                     Some(Mode::Running(pipeline))
                 }
+                Ok(VideoCommand::Retarget(target, reply)) => {
+                    self.teardown(pipeline);
+                    Some(self.switch(target, &reply))
+                }
                 Ok(VideoCommand::Stop) | Err(_) => {
                     self.teardown(pipeline);
                     None
@@ -149,10 +154,9 @@ impl Supervisor {
             return Mode::Running(pipeline);
         }
         self.teardown(pipeline);
-        let target = &self.shared.config.target;
+        let target = self.shared.target();
         if matches!(target, CaptureTarget::Window { .. }) {
-            let name = waiting_name(target);
-            return self.wait_for_target(name);
+            return self.wait_for_target(waiting_name(&target));
         }
         let delay = self.backoff.next_delay();
         tracing::warn!("capture item closed; rebuilding in {delay:?}");
@@ -179,6 +183,12 @@ impl Supervisor {
                 let _ = reply.send(Ok(()));
                 Some(Mode::Paused)
             }
+            Ok(VideoCommand::Retarget(target, reply)) => {
+                self.shared.set_target_label(waiting_name(&target));
+                self.shared.set_target(target);
+                let _ = reply.send(Ok(()));
+                Some(Mode::Paused)
+            }
             Ok(VideoCommand::Stop) | Err(_) => None,
         }
     }
@@ -197,9 +207,26 @@ impl Supervisor {
                     let _ = reply.send(Ok(()));
                     Some(Mode::Waiting(at))
                 }
+                Ok(VideoCommand::Retarget(target, reply)) => Some(self.switch(target, &reply)),
                 Ok(VideoCommand::Stop) | Err(_) => None,
             },
             recv(after(wait)) -> _ => Some(self.retry()),
+        }
+    }
+
+    fn switch(&mut self, target: CaptureTarget, reply: &Reply) -> Mode {
+        tracing::info!("switching capture target to {target:?}");
+        self.shared.set_target(target);
+        self.backoff.reset();
+        match self.start() {
+            Ok(mode) => {
+                let _ = reply.send(Ok(()));
+                mode
+            }
+            Err(err) => {
+                let _ = reply.send(Err(err.to_string()));
+                self.schedule_retry(&err)
+            }
         }
     }
 

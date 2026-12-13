@@ -10,7 +10,7 @@ use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use clip_check::{CpuMeter, clip_info};
+use clip_check::{CpuMeter, clip_info, ffmpeg_decode_errors, ffprobe_summary, track_timings};
 use hindsight_core::capture::{CaptureTarget, IconBitmap, list_monitors, list_windows, resolve};
 use hindsight_core::recorder::{Recorder, RecorderConfig, RecorderStatus};
 use probe_window::{TITLE, TestWindow, probe_rect};
@@ -294,6 +294,14 @@ fn check_save(
         }
     };
     let (duration, video) = clip_info(&clip.path).unwrap_or((0.0, 0));
+    for timing in track_timings(&clip.path).unwrap_or_default() {
+        println!("  TRACK {}", timing.summary());
+    }
+    println!(
+        "  DECODE ffprobe={} ffmpeg_errors={:?}",
+        ffprobe_summary(&clip.path).unwrap_or_else(|| "n/a".into()),
+        ffmpeg_decode_errors(&clip.path)
+    );
     let length_ok = (short_ok && duration >= 1.0) || (duration - f64::from(seconds)).abs() <= 2.25;
     let ok = video == 1 && length_ok;
     println!(

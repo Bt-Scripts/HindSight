@@ -5,7 +5,7 @@ use super::buffer_state::BufferState;
 use super::config::RecorderConfig;
 use super::status::{RecorderStatus, StateCell};
 use crate::buffer::retention::PinSet;
-use crate::capture::PacerStats;
+use crate::capture::{CaptureTarget, PacerStats};
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -91,6 +91,7 @@ pub struct Shared {
     pub saves: AtomicUsize,
     running: AtomicBool,
     encoder: Mutex<EncoderLabel>,
+    target: Mutex<CaptureTarget>,
     target_label: Mutex<String>,
 }
 
@@ -101,6 +102,7 @@ impl Shared {
         audio: std::sync::Arc<AudioHealth>,
         audio_labels: Vec<String>,
     ) -> Shared {
+        let target = Mutex::new(config.target.clone());
         Shared {
             config,
             buffer: Mutex::new(buffer),
@@ -113,6 +115,7 @@ impl Shared {
             saves: AtomicUsize::new(0),
             running: AtomicBool::new(true),
             encoder: Mutex::new(EncoderLabel::default()),
+            target,
             target_label: Mutex::new(String::new()),
         }
     }
@@ -133,6 +136,14 @@ impl Shared {
         *lock(&self.encoder) = label;
     }
 
+    pub fn target(&self) -> CaptureTarget {
+        lock(&self.target).clone()
+    }
+
+    pub fn set_target(&self, target: CaptureTarget) {
+        *lock(&self.target) = target;
+    }
+
     pub fn set_target_label(&self, label: String) {
         *lock(&self.target_label) = label;
     }
@@ -143,7 +154,7 @@ impl Shared {
         let waiting = machine.waiting_for().is_some();
         let (seconds, bytes) = {
             let buffer = self.buffer();
-            (buffer.available_seconds(), buffer.bytes())
+            (buffer.recorded_seconds(), buffer.bytes())
         };
         let (delivered, repeated, dropped) = self.counters.totals();
         let encoder = lock(&self.encoder).clone();
@@ -156,6 +167,7 @@ impl Shared {
             repeated,
             dropped,
             buffer_seconds_available: seconds,
+            recorded_seconds: seconds,
             buffer_bytes: bytes,
             epoch: self.epoch.load(Ordering::Acquire),
             audio_tracks: self.audio_labels.clone(),

@@ -312,7 +312,7 @@ fn remux_with_clip_writer(source: &Path, dest: &Path) -> Fallible<()> {
         writer.append(TrackId::Audio(0), &bytes, time, duration, false)?;
     }
     let index = writer.seal()?;
-    let selection = select(&[index.meta()], None, index.end_pts, 3_600)?;
+    let selection = select(&[index.meta()], None, 3_600)?;
     write_clip(&ClipPlan::build(&selection, &chunks)?, dest)?;
     fs::remove_dir_all(&chunks)?;
     println!("re-muxed {} through crate::mp4::write_clip", dest.display());

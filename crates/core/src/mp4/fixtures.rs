@@ -14,8 +14,12 @@ pub const HIGH_SPS: [u8; 26] = [
 pub const PPS: [u8; 4] = [0x68, 0xEE, 0x3C, 0x80];
 
 pub fn video_format() -> VideoFormat {
+    video_format_wide(1920)
+}
+
+pub fn video_format_wide(width: u32) -> VideoFormat {
     VideoFormat {
-        width: 1920,
+        width,
         height: 1080,
         sps: HIGH_SPS.to_vec(),
         pps: PPS.to_vec(),
@@ -39,6 +43,7 @@ pub fn empty_plan() -> ClipPlan {
         chunks: Vec::new(),
         clip_start: 0,
         clip_end: 0,
+        segments: 1,
         created_unix_secs: 0,
         audio_names: Vec::new(),
     }
@@ -71,6 +76,7 @@ pub struct Recipe {
     pub start_pts: i64,
     pub audio_offsets: [i64; 2],
     pub priming: u32,
+    pub width: u32,
 }
 
 impl Recipe {
@@ -84,6 +90,7 @@ impl Recipe {
             start_pts: 5 * SECOND,
             audio_offsets: [0, 0],
             priming: 1024,
+            width: 1920,
         }
     }
 }
@@ -124,8 +131,14 @@ pub fn record(dir: &Path, recipe: Recipe, leave_last_open: bool) -> Recording {
     };
     for c in 0..recipe.chunks {
         let seq = recipe.first_seq + c as u64;
-        let mut writer =
-            ChunkWriter::create(dir, recipe.epoch, seq, video_format(), formats.clone()).unwrap();
+        let mut writer = ChunkWriter::create(
+            dir,
+            recipe.epoch,
+            seq,
+            video_format_wide(recipe.width),
+            formats.clone(),
+        )
+        .unwrap();
         for f in 0..recipe.frames_per_chunk {
             let pts = recipe.start_pts
                 + ((c * recipe.frames_per_chunk + f) as i64) * i64::from(FRAME_DURATION);

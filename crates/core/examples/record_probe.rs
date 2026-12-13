@@ -1,16 +1,23 @@
+#[allow(dead_code)]
+#[path = "support/clip_check.rs"]
+mod clip_check;
+#[path = "support/mp4_probe.rs"]
+mod mp4_probe;
+
 use std::error::Error;
-use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom};
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use clip_check::{ffmpeg_decode_errors, ffprobe_summary, track_timings};
 use hindsight_core::recorder::{
     CHUNK_SECONDS, Recorder, RecorderConfig, RecorderHandle, RecorderStatus, SavedClip,
     retention_seconds,
 };
+use mp4_probe::probe_mp4;
 use windows::Win32::Foundation::FILETIME;
 use windows::Win32::System::ProcessStatus::{
     GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
@@ -28,6 +35,8 @@ struct Args {
     saves: Vec<u32>,
     overlap: bool,
     buffer_minutes: u32,
+    pause_at: Option<u64>,
+    pause_for: u64,
     root: PathBuf,
 }
 
@@ -63,6 +72,8 @@ fn parse_args() -> Res<Args> {
         saves: Vec::new(),
         overlap: false,
         buffer_minutes: 15,
+        pause_at: None,
+        pause_for: 10,
         root: std::env::temp_dir().join("hindsight-record-probe"),
     };
     let mut iter = std::env::args().skip(1);
@@ -73,6 +84,8 @@ fn parse_args() -> Res<Args> {
             "--save" => args.saves.push(value()?.parse()?),
             "--overlap" => args.overlap = true,
             "--buffer-minutes" => args.buffer_minutes = value()?.parse()?,
+            "--pause-at" => args.pause_at = Some(value()?.parse()?),
+            "--pause-for" => args.pause_for = value()?.parse()?,
             "--dir" => args.root = PathBuf::from(value()?),
             other => return Err(format!("unknown argument {other}").into()),
         }
@@ -101,7 +114,7 @@ fn run() -> Res<bool> {
     let started = Instant::now();
     let recorder = Recorder::start(config.clone())?;
     println!("started in {:?}", started.elapsed());
-    let totals = record(&recorder, &config, args.seconds)?;
+    let totals = record(&recorder, &config, &args)?;
     let mut ok = summarize(&totals);
     let handle = recorder.handle();
     for &seconds in &args.saves {
@@ -117,14 +130,52 @@ fn run() -> Res<bool> {
     Ok(ok)
 }
 
-fn record(recorder: &Recorder, config: &RecorderConfig, seconds: u64) -> Res<Totals> {
+fn pause_events(args: &Args, begin: Instant) -> Vec<(Instant, bool)> {
+    args.pause_at.map_or_else(Vec::new, |at| {
+        let pause = begin + Duration::from_secs(at);
+        vec![
+            (pause, true),
+            (pause + Duration::from_secs(args.pause_for), false),
+        ]
+    })
+}
+
+fn run_due_events(recorder: &Recorder, events: &mut Vec<(Instant, bool)>) -> Res<()> {
+    while let Some(&(at, pause)) = events.first().filter(|(at, _)| *at <= Instant::now()) {
+        events.remove(0);
+        if pause {
+            recorder.pause();
+        } else {
+            recorder.resume()?;
+        }
+        println!(
+            "EVENT {} at {at:?}: {:?}",
+            if pause { "pause" } else { "resume" },
+            recorder.status().state
+        );
+    }
+    Ok(())
+}
+
+fn record(recorder: &Recorder, config: &RecorderConfig, args: &Args) -> Res<Totals> {
     let mut totals = Totals::default();
     let begin = Instant::now();
     let mut last_wall = begin;
     let mut last_cpu = process_cpu_100ns()?;
-    let end = begin + Duration::from_secs(seconds);
+    let end = begin + Duration::from_secs(args.seconds);
+    let mut events = pause_events(args, begin);
+    let mut next_sample = begin + SAMPLE_EVERY;
     while Instant::now() < end {
-        thread::sleep(SAMPLE_EVERY.min(end.saturating_duration_since(Instant::now())));
+        let wake = events
+            .first()
+            .map_or(next_sample, |e| e.0.min(next_sample))
+            .min(end);
+        thread::sleep(wake.saturating_duration_since(Instant::now()));
+        run_due_events(recorder, &mut events)?;
+        if Instant::now() < next_sample && Instant::now() < end {
+            continue;
+        }
+        next_sample += SAMPLE_EVERY;
         let (wall, cpu) = (Instant::now(), process_cpu_100ns()?);
         let cores = thread::available_parallelism().map_or(1, |n| n.get()) as f64;
         let wall_100ns = wall.duration_since(last_wall).as_nanos() as f64 / 100.0;
@@ -138,7 +189,7 @@ fn record(recorder: &Recorder, config: &RecorderConfig, seconds: u64) -> Res<Tot
         let expected =
             f64::from(config.bitrate_kbps + config.audio_kbps) * 1000.0 / 8.0 * kept / MB;
         println!(
-            "t={elapsed:>5.0}s cpu={cpu_pct:.2}% ws={working:.1}MB private={private:.1}MB state={:?} enc={} hw={} epoch={} fps={} delivered={} repeated={} dropped={} buffer_s={:.1} disk={disk:.1}MB expected~{expected:.1}MB audio_err={:?}",
+            "t={elapsed:>5.0}s cpu={cpu_pct:.2}% ws={working:.1}MB private={private:.1}MB state={:?} enc={} hw={} epoch={} fps={} delivered={} repeated={} dropped={} recorded_s={:.1} disk={disk:.1}MB expected~{expected:.1}MB audio_err={:?}",
             status.state,
             status.encoder_name,
             status.hardware,
@@ -147,7 +198,7 @@ fn record(recorder: &Recorder, config: &RecorderConfig, seconds: u64) -> Res<Tot
             status.delivered,
             status.repeated,
             status.dropped,
-            status.buffer_seconds_available,
+            status.recorded_seconds,
             status.audio_error
         );
         totals.cpu.push(cpu_pct);
@@ -227,8 +278,12 @@ fn report_save(
     let tolerance = f64::from(CHUNK_SECONDS) + 0.25;
     let duration_ok = clip.truncated || (probe.duration - f64::from(seconds)).abs() <= tolerance;
     let tracks_ok = probe.video == 1 && probe.audio == usize::from(audio) && probe.faststart;
+    for timing in track_timings(&clip.path).unwrap_or_default() {
+        println!("  TRACK {}", timing.summary());
+    }
+    let errors = ffmpeg_decode_errors(&clip.path);
     println!(
-        "SAVE {seconds}s elapsed={:?} bytes={:.1}MB moov_duration={:.2}s truncated={} video={} audio={} names={:?} faststart={} ok={} ffprobe={} path={}",
+        "SAVE {seconds}s elapsed={:?} bytes={:.1}MB moov_duration={:.2}s truncated={} video={} audio={} names={:?} faststart={} ok={} ffmpeg_errors={errors:?} ffprobe={} path={}",
         clip.elapsed,
         clip.bytes as f64 / MB,
         probe.duration,
@@ -238,125 +293,10 @@ fn report_save(
         probe.names,
         probe.faststart,
         duration_ok && tracks_ok,
-        ffprobe_duration(&clip.path).unwrap_or_else(|| "n/a".into()),
+        ffprobe_summary(&clip.path).unwrap_or_else(|| "n/a".into()),
         clip.path.display()
     );
     duration_ok && tracks_ok
-}
-
-struct Mp4Probe {
-    duration: f64,
-    video: usize,
-    audio: usize,
-    names: Vec<String>,
-    faststart: bool,
-}
-
-fn probe_mp4(path: &Path) -> Res<Mp4Probe> {
-    let mut file = File::open(path)?;
-    let len = file.metadata()?.len();
-    let mut offset = 0;
-    let mut moov = None;
-    let mut faststart = false;
-    while offset + 8 <= len {
-        file.seek(SeekFrom::Start(offset))?;
-        let mut header = [0u8; 16];
-        file.read_exact(&mut header[..8])?;
-        let mut size = u64::from(be32(&header[0..4]));
-        let kind = [header[4], header[5], header[6], header[7]];
-        let mut body = 8;
-        if size == 1 {
-            file.read_exact(&mut header[8..16])?;
-            size = u64::from_be_bytes(header[8..16].try_into()?);
-            body = 16;
-        } else if size == 0 {
-            size = len - offset;
-        }
-        if &kind == b"moov" {
-            let mut bytes = vec![0u8; (size - body) as usize];
-            file.read_exact(&mut bytes)?;
-            moov = Some(bytes);
-        } else if &kind == b"mdat" {
-            faststart = moov.is_some();
-        }
-        offset += size.max(8);
-    }
-    let moov = moov.ok_or("no moov box")?;
-    let mut probe = Mp4Probe {
-        duration: movie_duration(&moov).ok_or("no mvhd")?,
-        video: 0,
-        audio: 0,
-        names: Vec::new(),
-        faststart,
-    };
-    for trak in children(&moov).filter(|(k, _)| k == b"trak") {
-        let hdlr = children(trak.1)
-            .find(|(k, _)| k == b"mdia")
-            .and_then(|(_, mdia)| children(mdia).find(|(k, _)| k == b"hdlr"))
-            .ok_or("trak without hdlr")?
-            .1;
-        match &hdlr[8..12] {
-            b"vide" => probe.video += 1,
-            b"soun" => probe.audio += 1,
-            _ => {}
-        }
-        let name = hdlr.get(24..).unwrap_or_default();
-        probe.names.push(
-            String::from_utf8_lossy(name)
-                .trim_end_matches('\0')
-                .to_string(),
-        );
-    }
-    Ok(probe)
-}
-
-fn movie_duration(moov: &[u8]) -> Option<f64> {
-    let (_, mvhd) = children(moov).find(|(k, _)| k == b"mvhd")?;
-    let (scale, duration) = if mvhd.first()? == &1 {
-        (
-            be32(mvhd.get(20..24)?),
-            u64::from_be_bytes(mvhd.get(24..32)?.try_into().ok()?),
-        )
-    } else {
-        (be32(mvhd.get(12..16)?), u64::from(be32(mvhd.get(16..20)?)))
-    };
-    Some(duration as f64 / f64::from(scale.max(1)))
-}
-
-fn children(data: &[u8]) -> impl Iterator<Item = ([u8; 4], &[u8])> {
-    let mut rest = data;
-    std::iter::from_fn(move || {
-        let size = be32(rest.get(0..4)?) as usize;
-        let kind: [u8; 4] = rest.get(4..8)?.try_into().ok()?;
-        let body = rest.get(8..size)?;
-        rest = &rest[size.max(8)..];
-        Some((kind, body))
-    })
-}
-
-fn be32(bytes: &[u8]) -> u32 {
-    bytes
-        .get(0..4)
-        .and_then(|b| b.try_into().ok())
-        .map_or(0, u32::from_be_bytes)
-}
-
-fn ffprobe_duration(path: &Path) -> Option<String> {
-    let output = Command::new("ffprobe")
-        .args([
-            "-v",
-            "error",
-            "-show_entries",
-            "format=duration:stream=codec_name",
-            "-of",
-            "csv=p=0",
-        ])
-        .arg(path)
-        .output()
-        .ok()?;
-    let text = String::from_utf8_lossy(&output.stdout).replace(['\r', '\n'], " ");
-    let errors = String::from_utf8_lossy(&output.stderr).lines().count();
-    Some(format!("[{} errors={errors}]", text.trim()))
 }
 
 fn dir_bytes(dir: &Path) -> u64 {

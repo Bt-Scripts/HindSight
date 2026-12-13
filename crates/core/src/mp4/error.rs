@@ -22,8 +22,6 @@ pub enum Mp4Error {
     ChunkWithoutVideo(ChunkKey),
     #[error("the first video sample is not a key frame")]
     FirstSampleNotKeyframe,
-    #[error("chunks come from different epochs")]
-    MixedEpochs,
     #[error("chunk {0:?} has a different stream format than the first chunk")]
     FormatChange(ChunkKey),
     #[error("samples of track {1:?} in chunk {0:?} are not contiguous in the file")]

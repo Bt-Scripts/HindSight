@@ -2,10 +2,9 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::error::Mp4Error;
+use super::join::join;
 use crate::buffer::error::BufferError;
-use crate::buffer::index::{
-    AudioFormat, ChunkIndex, ChunkKey, SampleEntry, TrackId, VideoFormat, video_span,
-};
+use crate::buffer::index::{AudioFormat, ChunkIndex, ChunkKey, SampleEntry, TrackId, VideoFormat};
 use crate::buffer::layout::read_index;
 use crate::buffer::select::Selection;
 
@@ -42,6 +41,7 @@ pub struct ClipPlan {
     pub chunks: Vec<PlannedChunk>,
     pub clip_start: i64,
     pub clip_end: i64,
+    pub segments: usize,
     pub created_unix_secs: u64,
     pub audio_names: Vec<String>,
 }
@@ -60,22 +60,16 @@ impl ClipPlan {
     pub fn from_indexes(mut indexes: Vec<ChunkIndex>, dir: &Path) -> Result<ClipPlan, Mp4Error> {
         indexes.sort_by_key(ChunkIndex::key);
         let first = indexes.first().ok_or(Mp4Error::EmptySelection)?;
-        let last = indexes.last().ok_or(Mp4Error::EmptySelection)?;
         check_consistency(&indexes)?;
-        let (clip_start, _) = video_bounds(first)?;
-        let (_, clip_end) = video_bounds(last)?;
-        check_first_keyframe(first)?;
-        let chunks = indexes
-            .iter()
-            .map(|index| plan_chunk(index, clip_start, clip_end))
-            .collect::<Result<Vec<_>, _>>()?;
+        let joined = join(&indexes)?;
         Ok(ClipPlan {
             dir: dir.to_path_buf(),
             video: first.video.clone(),
             audio: first.audio.clone(),
-            chunks,
-            clip_start,
-            clip_end,
+            chunks: joined.chunks,
+            clip_start: joined.clip_start,
+            clip_end: joined.clip_end,
+            segments: joined.segments,
             created_unix_secs: unix_now(),
             audio_names: Vec::new(),
         })
@@ -102,84 +96,11 @@ fn unix_now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-fn video_bounds(index: &ChunkIndex) -> Result<(i64, i64), Mp4Error> {
-    video_span(&index.samples).ok_or(Mp4Error::ChunkWithoutVideo(index.key()))
-}
-
-fn check_first_keyframe(first: &ChunkIndex) -> Result<(), Mp4Error> {
-    let is_keyframe = first
-        .track_samples(TrackId::Video)
-        .next()
-        .is_some_and(|s| s.keyframe);
-    if is_keyframe {
-        Ok(())
-    } else {
-        Err(Mp4Error::FirstSampleNotKeyframe)
-    }
-}
-
 fn check_consistency(indexes: &[ChunkIndex]) -> Result<(), Mp4Error> {
     let first = &indexes[0];
-    for index in indexes {
-        if index.epoch != first.epoch {
-            return Err(Mp4Error::MixedEpochs);
-        }
-        if index.video != first.video || index.audio != first.audio {
-            return Err(Mp4Error::FormatChange(index.key()));
-        }
-    }
-    Ok(())
-}
-
-fn plan_chunk(
-    index: &ChunkIndex,
-    clip_start: i64,
-    clip_end: i64,
-) -> Result<PlannedChunk, Mp4Error> {
-    let key = index.key();
-    video_bounds(index)?;
-    let video: Vec<SampleEntry> = index.track_samples(TrackId::Video).copied().collect();
-    check_contiguous(key, TrackId::Video, &video)?;
-    if let Some(unknown) = unknown_audio_track(index) {
-        return Err(BufferError::UnknownTrack(unknown).into());
-    }
-    let mut audio = Vec::with_capacity(index.audio.len());
-    for n in 0..index.audio.len() {
-        let track = TrackId::Audio(n as u8);
-        let kept: Vec<SampleEntry> = index
-            .track_samples(track)
-            .filter(|s| s.end_pts() > clip_start && s.pts < clip_end)
-            .copied()
-            .collect();
-        check_contiguous(key, track, &kept)?;
-        audio.push(kept);
-    }
-    Ok(PlannedChunk { key, video, audio })
-}
-
-fn unknown_audio_track(index: &ChunkIndex) -> Option<TrackId> {
-    index
-        .samples
-        .iter()
-        .map(|s| s.track)
-        .find(|track| match track {
-            TrackId::Video => false,
-            TrackId::Audio(n) => usize::from(*n) >= index.audio.len(),
-        })
-}
-
-fn check_contiguous(
-    key: ChunkKey,
-    track: TrackId,
-    samples: &[SampleEntry],
-) -> Result<(), Mp4Error> {
-    let contiguous = samples
-        .windows(2)
-        .all(|pair| pair[0].offset.checked_add(u64::from(pair[0].size)) == Some(pair[1].offset));
-    if contiguous {
-        Ok(())
-    } else {
-        Err(Mp4Error::NonContiguous(key, track))
+    match indexes.iter().find(|index| !index.same_format(first)) {
+        Some(changed) => Err(Mp4Error::FormatChange(changed.key())),
+        None => Ok(()),
     }
 }
 
@@ -286,13 +207,13 @@ mod tests {
     }
 
     #[test]
-    fn mixed_epochs_and_formats_are_rejected() {
-        let mut other_epoch = index(1, 2);
+    fn compatible_epochs_are_joined_and_format_changes_rejected() {
+        let mut other_epoch = index(1, 60);
         other_epoch.epoch = 2;
-        assert!(matches!(
-            ClipPlan::from_indexes(vec![index(0, 0), other_epoch], Path::new("d")),
-            Err(Mp4Error::MixedEpochs)
-        ));
+        let joined =
+            ClipPlan::from_indexes(vec![index(0, 0), other_epoch], Path::new("d")).unwrap();
+        assert_eq!(joined.segments, 2);
+        assert_eq!(joined.duration_100ns(), 4_000_000);
         let mut other_format = index(1, 2);
         other_format.video.width = 32;
         assert!(matches!(

@@ -1,6 +1,7 @@
 use std::error::Error;
 use std::fs;
 use std::path::Path;
+use std::process::Command;
 use std::thread;
 use std::time::Instant;
 
@@ -20,6 +21,99 @@ pub fn clip_info(path: &Path) -> Res<(f64, usize)> {
         .filter(|(kind, trak)| kind == b"trak" && handler(trak) == Some(*b"vide"))
         .count();
     Ok((duration, video))
+}
+
+pub struct TrackTiming {
+    pub handler: [u8; 4],
+    pub timescale: u32,
+    pub deltas: Vec<u32>,
+}
+
+impl TrackTiming {
+    pub fn seconds(&self) -> f64 {
+        let total: u64 = self.deltas.iter().map(|&d| u64::from(d)).sum();
+        total as f64 / f64::from(self.timescale.max(1))
+    }
+
+    pub fn delta_range(&self) -> (u32, u32) {
+        let min = self.deltas.iter().copied().min().unwrap_or(0);
+        let max = self.deltas.iter().copied().max().unwrap_or(0);
+        (min, max)
+    }
+
+    pub fn summary(&self) -> String {
+        let (min, max) = self.delta_range();
+        format!(
+            "{} samples={} media={:.3}s delta min={min} max={max} @{}",
+            String::from_utf8_lossy(&self.handler),
+            self.deltas.len(),
+            self.seconds(),
+            self.timescale
+        )
+    }
+}
+
+pub fn track_timings(path: &Path) -> Res<Vec<TrackTiming>> {
+    let bytes = fs::read(path)?;
+    let moov = boxes(&bytes)
+        .find(|(kind, _)| kind == b"moov")
+        .ok_or("no moov")?
+        .1;
+    boxes(moov)
+        .filter(|(kind, _)| kind == b"trak")
+        .map(|(_, trak)| track_timing(trak).ok_or_else(|| "malformed trak".into()))
+        .collect()
+}
+
+fn track_timing(trak: &[u8]) -> Option<TrackTiming> {
+    let mdia = boxes(trak).find(|(k, _)| k == b"mdia")?.1;
+    let mdhd = boxes(mdia).find(|(k, _)| k == b"mdhd")?.1;
+    let minf = boxes(mdia).find(|(k, _)| k == b"minf")?.1;
+    let stbl = boxes(minf).find(|(k, _)| k == b"stbl")?.1;
+    let stts = boxes(stbl).find(|(k, _)| k == b"stts")?.1;
+    let word = |data: &[u8], at: usize| -> Option<u32> {
+        Some(u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?))
+    };
+    let entries = word(stts, 4)? as usize;
+    let mut deltas = Vec::new();
+    for n in 0..entries {
+        let count = word(stts, 8 + n * 8)? as usize;
+        let delta = word(stts, 12 + n * 8)?;
+        deltas.extend(std::iter::repeat_n(delta, count));
+    }
+    Some(TrackTiming {
+        handler: handler(trak)?,
+        timescale: word(mdhd, 12)?,
+        deltas,
+    })
+}
+
+pub fn ffmpeg_decode_errors(path: &Path) -> Option<usize> {
+    let output = Command::new("ffmpeg")
+        .args(["-v", "error", "-nostdin", "-i"])
+        .arg(path)
+        .args(["-f", "null", "-"])
+        .output()
+        .ok()?;
+    Some(String::from_utf8_lossy(&output.stderr).lines().count())
+}
+
+pub fn ffprobe_summary(path: &Path) -> Option<String> {
+    let output = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration:stream=codec_name,duration",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(path)
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout).replace(['\r', '\n'], " ");
+    let errors = String::from_utf8_lossy(&output.stderr).lines().count();
+    Some(format!("[{} errors={errors}]", text.trim()))
 }
 
 fn boxes(data: &[u8]) -> impl Iterator<Item = ([u8; 4], &[u8])> {

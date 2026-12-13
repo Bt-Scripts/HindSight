@@ -8,6 +8,9 @@ pub mod error;
 mod fixtures;
 pub mod h264;
 mod head;
+mod join;
+#[cfg(test)]
+mod join_e2e_tests;
 mod moov;
 pub mod plan;
 mod sample_entry;

@@ -259,6 +259,7 @@ mod tests {
             repeated: 0,
             dropped: 0,
             buffer_seconds_available: 0.0,
+            recorded_seconds: 0.0,
             buffer_bytes: 0,
             epoch: 2,
             audio_tracks: Vec::new(),

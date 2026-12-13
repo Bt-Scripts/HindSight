@@ -23,7 +23,9 @@ use std::time::Duration;
 use crossbeam_channel::{Sender, bounded, unbounded};
 
 pub use backoff::{Backoff, delay_for};
-pub use config::{CHUNK_SECONDS, RecorderConfig, retention_100ns, retention_seconds};
+pub use config::{
+    CHUNK_SECONDS, RecorderConfig, retention_100ns, retention_seconds, validate_target,
+};
 pub use error::{RecorderError, SaveError, SaveErrorKind, is_disk_full};
 pub use naming::{LocalTime, candidate_name, clip_stem, duration_label, local_now};
 pub use save::{MAX_CONCURRENT_SAVES, SavedClip};
@@ -36,6 +38,7 @@ use status::StateEvent;
 use video::VideoCommand;
 use writer::{WRITER_CHANNEL_CAPACITY, WriterMsg};
 
+use crate::capture::CaptureTarget;
 use crate::control::{ControlHandler, SaveFailure, SaveOutcome, StatusInfo};
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
@@ -82,7 +85,22 @@ impl RecorderHandle {
         self.request(VideoCommand::Resume)
     }
 
-    fn request(&self, make: fn(video::Reply) -> VideoCommand) -> Result<(), RecorderError> {
+    pub fn retarget(&self, target: CaptureTarget) -> Result<(), RecorderError> {
+        if !self.shared.is_running() {
+            return Err(RecorderError::Stopped);
+        }
+        validate_target(&target)?;
+        self.request(|reply| VideoCommand::Retarget(target, reply))
+    }
+
+    pub fn target(&self) -> CaptureTarget {
+        self.shared.target()
+    }
+
+    fn request(
+        &self,
+        make: impl FnOnce(video::Reply) -> VideoCommand,
+    ) -> Result<(), RecorderError> {
         let (reply_tx, reply_rx) = bounded(1);
         self.video
             .send(make(reply_tx))
@@ -159,6 +177,10 @@ impl Recorder {
 
     pub fn resume(&self) -> Result<(), RecorderError> {
         self.handle.resume()
+    }
+
+    pub fn retarget(&self, target: CaptureTarget) -> Result<(), RecorderError> {
+        self.handle.retarget(target)
     }
 
     pub fn status(&self) -> RecorderStatus {

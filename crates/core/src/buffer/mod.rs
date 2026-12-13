@@ -1,4 +1,5 @@
 pub mod chunk_writer;
+pub mod epochs;
 pub mod error;
 pub mod index;
 pub mod layout;

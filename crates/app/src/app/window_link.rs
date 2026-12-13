@@ -156,8 +156,27 @@ impl App {
     fn apply_capture_change(&mut self, change: CaptureChange) {
         match change {
             CaptureChange::None => {}
-            CaptureChange::TargetOnly | CaptureChange::Restart => self.restart_recorder(),
+            CaptureChange::TargetOnly => self.retarget_recorder(),
+            CaptureChange::Restart => self.restart_recorder(),
         }
+    }
+
+    fn retarget_recorder(&mut self) {
+        let Some(recorder) = &self.recorder else {
+            self.restart_recorder();
+            return;
+        };
+        let epoch = recorder.status().epoch;
+        let target = super::capture_target(&self.config.capture);
+        self.autosave = self.autosave.suppressed(Some(epoch));
+        match recorder.retarget(target) {
+            Ok(()) => tracing::info!("recording target switched, buffer kept"),
+            Err(e) => {
+                tracing::warn!("switching target failed, restarting the recorder: {e}");
+                self.restart_recorder();
+            }
+        }
+        self.refresh_status();
     }
 
     fn clips_dir_changed(&mut self) {
