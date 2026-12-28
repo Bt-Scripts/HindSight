@@ -22,12 +22,21 @@ const FRAME_SAMPLES: i64 = AAC_FRAME_SAMPLES as i64;
 const WINDOW_FRAMES: i64 = FRAME_SAMPLES * 32;
 const PTS_JITTER_FRAMES: i64 = 2;
 const MAX_FRAME_BYTES: u32 = 64 * 1024;
+const MAX_MIX_TICKS: i64 = 12 * 60 * 60 * TICKS_PER_SECOND;
 const LIMIT_KNEE: f32 = 0.8;
 const I16_SCALE: f32 = 32_768.0;
 
 pub fn can_mix(clip: &SourceClip) -> bool {
     clip.audio.len() > 1
         && clip.audio.iter().all(|a| a.sample_rate == SAMPLE_RATE && usize::from(a.channels) == CHANNELS)
+        && has_sane_length(clip)
+}
+
+fn has_sane_length(clip: &SourceClip) -> bool {
+    clip_bounds(clip)
+        .ok()
+        .and_then(|(start, end)| end.checked_sub(start))
+        .is_some_and(|length| (0..=MAX_MIX_TICKS).contains(&length))
 }
 
 pub fn mix_clip(source: &Path, dest: &Path) -> Result<ClipStats, Mp4Error> {

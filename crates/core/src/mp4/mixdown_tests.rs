@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::mixdown::{MIXED_TRACK_NAME, mix_clip};
+use super::mixdown::{MIXED_TRACK_NAME, can_mix, mix_clip};
 use super::plan::ClipPlan;
 use super::read::{AAC_PRIMING_SAMPLES, read_clip};
 use super::trim::{TrimRange, trim_clip};
@@ -162,4 +162,19 @@ fn a_single_track_clip_is_refused_and_leaves_nothing_behind() {
     let dest = dir.join("mixed.mp4");
     assert!(mix_clip(&source, &dest).is_err());
     assert!(!dest.exists());
+}
+
+#[test]
+fn a_clip_claiming_an_absurd_length_is_not_mixed() {
+    let dir = temp_dir("absurd");
+    let mut clip = read_clip(&write_source(&dir, &[RATE, 2 * RATE])).unwrap();
+    assert!(can_mix(&clip));
+    let real = clip.video_samples.last().unwrap().pts;
+    for pts in [real + 13 * 60 * 60 * 10_000_000, i64::MAX] {
+        clip.video_samples.last_mut().unwrap().pts = pts;
+        assert!(!can_mix(&clip));
+    }
+    clip.video_samples.first_mut().unwrap().pts = i64::MIN;
+    assert!(!can_mix(&clip));
+    fs::remove_dir_all(&dir).unwrap();
 }
