@@ -86,6 +86,9 @@ fn parse_reply(reply: &Reply) -> Result<Step, String> {
     if reply.status == 401 {
         return Err("The upload key was refused. Check share.key in the settings file.".to_string());
     }
+    if (300..400).contains(&reply.status) {
+        return Err("share.server points to another address. Put its final address in the settings file.".to_string());
+    }
     if reply.status == 404 {
         return Err("Clip uploads are not turned on at share.server.".to_string());
     }
@@ -246,6 +249,7 @@ mod tests {
         let cases = [
             (json(401, r#"{"error":"nope"}"#), "upload key was refused"),
             (json(404, "<html>"), "not turned on"),
+            (json(308, DONE), "points to another address"),
             (json(502, r#"{"error":"The CDN refused the clip: file size is too large"}"#), "file size is too large"),
             (json(500, "oops"), "answered 500"),
             (json(200, "not json"), "unexpected"),

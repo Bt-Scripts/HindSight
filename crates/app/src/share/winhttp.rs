@@ -1,10 +1,10 @@
 use std::ffi::c_void;
 
 use windows::Win32::Networking::WinHttp::{
-    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_QUERY_FLAG_NUMBER,
-    WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
-    WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
-    WinHttpSetTimeouts, WinHttpWriteData,
+    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_OPTION_REDIRECT_POLICY,
+    WINHTTP_OPTION_REDIRECT_POLICY_NEVER, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle,
+    WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData,
+    WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts, WinHttpWriteData,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -52,6 +52,9 @@ impl WinHttp {
         let session = Handle::open(raw, "Starting the web client failed")?;
         unsafe { WinHttpSetTimeouts(session.0, RESOLVE_MS, CONNECT_MS, SEND_MS, RECEIVE_MS) }
             .map_err(|e| describe("Setting web timeouts failed", &e))?;
+        let never = WINHTTP_OPTION_REDIRECT_POLICY_NEVER.to_ne_bytes();
+        unsafe { WinHttpSetOption(Some(session.0.cast_const()), WINHTTP_OPTION_REDIRECT_POLICY, Some(&never)) }
+            .map_err(|e| describe("Turning off web redirects failed", &e))?;
         let host = HSTRING::from(endpoint.host.as_str());
         let raw = unsafe { WinHttpConnect(session.0, &host, endpoint.port, 0) };
         let connection = Handle::open(raw, "Connecting to share.server failed")?;
@@ -172,7 +175,9 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
-    fn answer_one_post(listener: &TcpListener) -> Vec<u8> {
+    const CREATED: &str = "HTTP/1.1 201 Created\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+
+    fn answer_one_post(listener: &TcpListener, answer: &str) -> Vec<u8> {
         let (mut stream, _) = listener.accept().unwrap();
         let mut data = Vec::new();
         let mut buffer = [0u8; 32 * 1024];
@@ -189,7 +194,7 @@ mod tests {
             let read = stream.read(&mut buffer).unwrap();
             data.extend_from_slice(&buffer[..read]);
         }
-        stream.write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").unwrap();
+        stream.write_all(answer.as_bytes()).unwrap();
         data.split_off(body_at)
     }
 
@@ -197,7 +202,7 @@ mod tests {
     fn a_real_post_arrives_whole_and_reports_each_part_sent() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        let server = std::thread::spawn(move || answer_one_post(&listener));
+        let server = std::thread::spawn(move || answer_one_post(&listener, CREATED));
         let endpoint = Endpoint { secure: false, host: "127.0.0.1".into(), port, path: "/clips".into() };
         let body: Vec<u8> = (0..WRITE_BYTES * 3 + 7).map(|n| (n % 251) as u8).collect();
         let mut seen = Vec::new();
@@ -206,6 +211,32 @@ mod tests {
         assert_eq!(reply, Reply { status: 201, body: b"ok".to_vec() });
         assert!(server.join().unwrap() == body);
         assert_eq!(seen, [WRITE_BYTES, WRITE_BYTES * 2, WRITE_BYTES * 3, body.len()]);
+    }
+
+    #[test]
+    fn a_redirect_is_returned_and_never_followed() {
+        let elsewhere = TcpListener::bind("127.0.0.1:0").unwrap();
+        elsewhere.set_nonblocking(true).unwrap();
+        let target = elsewhere.local_addr().unwrap().port();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let answer = format!(
+            "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{target}/x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        let server = std::thread::spawn(move || answer_one_post(&listener, &answer));
+        let endpoint = Endpoint { secure: false, host: "127.0.0.1".into(), port, path: "/clips".into() };
+        let client = std::thread::spawn(move || {
+            WinHttp::new(&endpoint).unwrap().post(&[("Authorization", "Bearer k".into())], b"clip", &mut |_| {})
+        });
+        server.join().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut followed = false;
+        while !client.is_finished() && !followed && std::time::Instant::now() < deadline {
+            followed = elsewhere.accept().is_ok();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!followed && elsewhere.accept().is_err(), "the redirect was followed");
+        assert_eq!(client.join().unwrap().unwrap().status, 302);
     }
 
     #[test]

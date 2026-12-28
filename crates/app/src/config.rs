@@ -166,7 +166,11 @@ pub struct Loaded {
 
 impl Config {
     pub fn parse(text: &str) -> Result<Self> {
-        toml::from_str(text).context("parsing config.toml")
+        toml::from_str(text).map_err(|e| {
+            let start = e.span().map_or(0, |span| span.start);
+            let line = text.bytes().take(start).filter(|b| *b == b'\n').count() + 1;
+            anyhow!("line {line}: {}", e.message())
+        })
     }
 
     pub fn to_toml(&self) -> Result<String> {
@@ -439,6 +443,16 @@ mod tests {
         let reread = Config::parse(&std::fs::read_to_string(&path).expect("read")).expect("parse");
         assert_eq!(reread.video.fps, 30);
         assert!(reread.general.start_with_windows);
+    }
+
+    #[test]
+    fn a_broken_share_key_is_never_repeated_in_the_warning() {
+        let path = temp_file("secret");
+        std::fs::write(&path, "[share]\nserver = \"https://x\"\nkey = \"hunter2secret\n").expect("write");
+        let loaded = load_or_create(&path).expect("load");
+        assert_eq!(loaded.warnings.len(), 1);
+        assert!(!loaded.warnings[0].contains("hunter2secret"), "{}", loaded.warnings[0]);
+        assert!(loaded.warnings[0].contains("line 3"), "{}", loaded.warnings[0]);
     }
 
     #[test]

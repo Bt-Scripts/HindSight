@@ -105,7 +105,7 @@ impl App {
     }
 
     fn share_succeeded(&mut self, clip: Option<PathBuf>, origin: ShareOrigin, shared: &Shared) {
-        tracing::info!("clip link ready ({origin:?}, reused {}): {}", shared.reused, shared.url);
+        tracing::info!("clip link ready ({origin:?}, reused {})", shared.reused);
         let copied = match clipboard::set_text(self.hwnd, &shared.url) {
             Ok(()) => true,
             Err(e) => {
