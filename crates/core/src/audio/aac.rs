@@ -67,7 +67,7 @@ impl AacEncoder {
                 .SetOutputType(0, &mft::aac_output_type(bitrate_kbps)?, 0)
                 .ctx("IMFTransform::SetOutputType")?;
             transform
-                .SetInputType(0, &mft::pcm_input_type()?, 0)
+                .SetInputType(0, &mft::pcm_type()?, 0)
                 .ctx("IMFTransform::SetInputType")?;
         }
         let output_type =

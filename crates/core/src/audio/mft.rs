@@ -14,6 +14,8 @@ use super::error::{AudioError, AudioResult, WinContext};
 use super::{CHANNELS, SAMPLE_RATE};
 
 const CLSID_AAC_MFT_ENCODER: GUID = GUID::from_u128(0x93af0c51_2275_45d2_a35b_f2ba21caed00);
+const CLSID_AAC_MFT_DECODER: GUID = GUID::from_u128(0x32d186a7_218f_4c75_8876_dd77273a8999);
+const AAC_WAVE_INFO_BYTES: usize = 12;
 const AAC_LC_PROFILE_LEVEL: u32 = 0x29;
 const BITS_PER_SAMPLE: u32 = 16;
 const BLOCK_ALIGN: u32 = (CHANNELS as u32) * BITS_PER_SAMPLE / 8;
@@ -83,7 +85,7 @@ fn audio_type(subtype: &GUID) -> AudioResult<IMFMediaType> {
     Ok(media_type)
 }
 
-pub fn pcm_input_type() -> AudioResult<IMFMediaType> {
+pub fn pcm_type() -> AudioResult<IMFMediaType> {
     let media_type = audio_type(&MFAudioFormat_PCM)?;
     unsafe {
         media_type
@@ -115,6 +117,29 @@ pub fn aac_output_type(bitrate_kbps: u32) -> AudioResult<IMFMediaType> {
     Ok(media_type)
 }
 
+pub fn create_aac_decoder() -> AudioResult<IMFTransform> {
+    unsafe { CoCreateInstance(&CLSID_AAC_MFT_DECODER, None, CLSCTX_INPROC_SERVER) }.ctx("creating the AAC decoder")
+}
+
+pub fn aac_input_type(audio_specific_config: &[u8]) -> AudioResult<IMFMediaType> {
+    if audio_specific_config.is_empty() {
+        return Err(AudioError::InvalidUserData("empty AudioSpecificConfig"));
+    }
+    let media_type = audio_type(&MFAudioFormat_AAC)?;
+    let mut blob = vec![0u8; AAC_WAVE_INFO_BYTES];
+    blob[2] = AAC_LC_PROFILE_LEVEL as u8;
+    blob.extend_from_slice(audio_specific_config);
+    unsafe {
+        media_type
+            .SetUINT32(&MF_MT_AAC_PAYLOAD_TYPE, 0)
+            .ctx("set AAC payload type")?;
+        media_type
+            .SetBlob(&MF_MT_USER_DATA, &blob)
+            .ctx("set AAC user data")?;
+    }
+    Ok(media_type)
+}
+
 pub fn user_data(media_type: &IMFMediaType) -> AudioResult<Vec<u8>> {
     let size =
         unsafe { media_type.GetBlobSize(&MF_MT_USER_DATA) }.ctx("GetBlobSize MF_MT_USER_DATA")?;
@@ -125,12 +150,16 @@ pub fn user_data(media_type: &IMFMediaType) -> AudioResult<Vec<u8>> {
 }
 
 pub fn input_sample(samples: &[i16], pts: i64, duration: i64) -> AudioResult<IMFSample> {
-    let bytes = std::mem::size_of_val(samples);
-    let len = u32::try_from(bytes).map_err(|_| AudioError::OddSampleCount(samples.len()))?;
+    let bytes = unsafe { std::slice::from_raw_parts(samples.as_ptr().cast::<u8>(), std::mem::size_of_val(samples)) };
+    byte_sample(bytes, pts, duration)
+}
+
+pub fn byte_sample(data: &[u8], pts: i64, duration: i64) -> AudioResult<IMFSample> {
+    let len = u32::try_from(data.len()).map_err(|_| AudioError::OddSampleCount(data.len()))?;
     let buffer = unsafe { MFCreateMemoryBuffer(len) }.ctx("MFCreateMemoryBuffer")?;
     let mut ptr = std::ptr::null_mut();
     unsafe { buffer.Lock(&mut ptr, None, None) }.ctx("IMFMediaBuffer::Lock")?;
-    unsafe { std::ptr::copy_nonoverlapping(samples.as_ptr().cast::<u8>(), ptr, bytes) };
+    unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), ptr, data.len()) };
     unsafe { buffer.Unlock() }.ctx("IMFMediaBuffer::Unlock")?;
     unsafe { buffer.SetCurrentLength(len) }.ctx("IMFMediaBuffer::SetCurrentLength")?;
     let sample = unsafe { MFCreateSample() }.ctx("MFCreateSample")?;

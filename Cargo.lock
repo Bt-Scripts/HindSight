@@ -134,6 +134,7 @@ dependencies = [
  "getrandom",
  "hindsight-core",
  "serde",
+ "serde_json",
  "toml",
  "tracing",
  "tracing-appender",

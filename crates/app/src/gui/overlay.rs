@@ -22,6 +22,7 @@ pub enum MenuAction {
     Play(usize),
     Reveal(usize),
     Copy(usize),
+    Share(usize),
     Delete(usize),
 }
 

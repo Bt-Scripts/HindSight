@@ -7,18 +7,25 @@ import {
 	helloRequest,
 	parseServerMessage,
 	saveClipRequest,
+	uploadLatestRequest,
+	type SaveResult,
 	type ServerMessage,
+	type UploadResult,
 } from "./protocol";
 
 export type ConnectionState = "disconnected" | "connecting" | "connected";
 
-export type SaveOutcome =
-	| { ok: true; path?: string; seconds?: number; truncated?: boolean }
-	| { ok: false; error: string; message?: string };
+export type Failure = { ok: false; error: string; message?: string };
 
-export type SaveHooks = {
+export type SaveOutcome = { ok: true; path?: string; seconds?: number; truncated?: boolean } | Failure;
+
+export type UploadOutcome = { ok: true; url: string; path?: string; reused?: boolean } | Failure;
+
+export type RequestHooks = {
 	onStarted?: () => void;
 };
+
+export type SaveHooks = RequestHooks;
 
 export type Logger = {
 	info: (message: string) => void;
@@ -35,19 +42,24 @@ export type ManagerOptions = {
 	unauthorizedDelayMs?: number;
 	handshakeTimeoutMs?: number;
 	saveTimeoutMs?: number;
+	uploadTimeoutMs?: number;
 	createId?: () => string;
 };
 
-type PendingSave = {
-	resolve: (outcome: SaveOutcome) => void;
+type Reply = SaveResult | UploadResult;
+
+type PendingRequest = {
+	finish: (reply: Reply) => void;
+	fail: (failure: Failure) => void;
 	timer: NodeJS.Timeout;
-	hooks: SaveHooks;
+	hooks: RequestHooks;
 };
 
 export const DEFAULT_BASE_DELAY_MS = 1000;
 export const DEFAULT_MAX_DELAY_MS = 10000;
 export const DEFAULT_HANDSHAKE_TIMEOUT_MS = 5000;
 export const DEFAULT_SAVE_TIMEOUT_MS = 30000;
+export const DEFAULT_UPLOAD_TIMEOUT_MS = 60 * 60 * 1000;
 const LOOPBACK_HOST = "127.0.0.1";
 
 export function backoffDelay(attempt: number, baseMs: number, maxMs: number): number {
@@ -57,7 +69,7 @@ export function backoffDelay(attempt: number, baseMs: number, maxMs: number): nu
 export class ConnectionManager {
 	readonly #options: Required<Omit<ManagerOptions, "resolveEndpoint" | "logger">> &
 		Pick<ManagerOptions, "resolveEndpoint" | "logger">;
-	readonly #pending = new Map<string, PendingSave>();
+	readonly #pending = new Map<string, PendingRequest>();
 	readonly #listeners = new Set<(state: ConnectionState) => void>();
 	#state: ConnectionState = "disconnected";
 	#socket: WebSocket | undefined;
@@ -78,6 +90,7 @@ export class ConnectionManager {
 			unauthorizedDelayMs: DEFAULT_MAX_DELAY_MS,
 			handshakeTimeoutMs: DEFAULT_HANDSHAKE_TIMEOUT_MS,
 			saveTimeoutMs: DEFAULT_SAVE_TIMEOUT_MS,
+			uploadTimeoutMs: DEFAULT_UPLOAD_TIMEOUT_MS,
 			createId: randomUUID,
 			...options,
 		};
@@ -121,21 +134,35 @@ export class ConnectionManager {
 		this.#teardown("stopped");
 	}
 
-	save(seconds: number, hooks: SaveHooks = {}): Promise<SaveOutcome> {
+	save(seconds: number, hooks: RequestHooks = {}): Promise<SaveOutcome> {
+		const build = (id: string, token: string) => saveClipRequest(id, seconds, token);
+		return this.#request(build, this.#options.saveTimeoutMs, hooks, saveOutcome);
+	}
+
+	uploadLatest(hooks: RequestHooks = {}): Promise<UploadOutcome> {
+		return this.#request(uploadLatestRequest, this.#options.uploadTimeoutMs, hooks, uploadOutcome);
+	}
+
+	#request<T>(
+		build: (id: string, token: string) => string,
+		timeoutMs: number,
+		hooks: RequestHooks,
+		toOutcome: (reply: Reply) => T,
+	): Promise<T | Failure> {
 		const socket = this.#socket;
 		if (!this.isConnected || !socket) {
 			return Promise.resolve({ ok: false, error: "not_connected" });
 		}
 		const id = this.#options.createId();
-		return new Promise<SaveOutcome>((resolve) => {
+		return new Promise<T | Failure>((resolve) => {
 			const timer = setTimeout(() => {
 				this.#pending.delete(id);
 				resolve({ ok: false, error: "timeout" });
-			}, this.#options.saveTimeoutMs);
-			this.#pending.set(id, { resolve, timer, hooks });
-			socket.send(saveClipRequest(id, seconds, this.#token), (err) => {
+			}, timeoutMs);
+			this.#pending.set(id, { finish: (reply) => resolve(toOutcome(reply)), fail: resolve, timer, hooks });
+			socket.send(build(id, this.#token), (err) => {
 				if (err) {
-					this.#settle(id, { ok: false, error: "send_failed", message: err.message });
+					this.#fail(id, { ok: false, error: "send_failed", message: err.message });
 				}
 			});
 		});
@@ -231,19 +258,16 @@ export class ConnectionManager {
 	#onSessionMessage(message: ServerMessage): void {
 		switch (message.type) {
 			case "save_started":
+			case "upload_started":
 				this.#pending.get(message.id)?.hooks.onStarted?.();
 				return;
 			case "save_result":
-				this.#settle(
-					message.id,
-					message.ok
-						? { ok: true, path: message.path, seconds: message.seconds, truncated: message.truncated }
-						: { ok: false, error: message.error ?? "unknown", message: message.message },
-				);
+			case "upload_result":
+				this.#take(message.id)?.finish(message);
 				return;
 			case "error":
 				if (message.id) {
-					this.#settle(message.id, { ok: false, error: message.error, message: message.message });
+					this.#fail(message.id, { ok: false, error: message.error, message: message.message });
 				} else if (message.error === "unauthorized") {
 					this.#unauthorized = true;
 				} else {
@@ -292,19 +316,23 @@ export class ConnectionManager {
 		this.#setState("disconnected");
 	}
 
-	#settle(id: string, outcome: SaveOutcome): void {
+	#take(id: string): PendingRequest | undefined {
 		const pending = this.#pending.get(id);
 		if (!pending) {
-			return;
+			return undefined;
 		}
 		clearTimeout(pending.timer);
 		this.#pending.delete(id);
-		pending.resolve(outcome);
+		return pending;
+	}
+
+	#fail(id: string, failure: Failure): void {
+		this.#take(id)?.fail(failure);
 	}
 
 	#failAll(error: string): void {
 		for (const id of [...this.#pending.keys()]) {
-			this.#settle(id, { ok: false, error });
+			this.#fail(id, { ok: false, error });
 		}
 	}
 
@@ -325,6 +353,25 @@ export class ConnectionManager {
 		this.#noted.add(message);
 		this.#options.logger[level](message);
 	}
+}
+
+function saveOutcome(reply: Reply): SaveOutcome {
+	if (reply.type !== "save_result") {
+		return { ok: false, error: "unexpected" };
+	}
+	return reply.ok
+		? { ok: true, path: reply.path, seconds: reply.seconds, truncated: reply.truncated }
+		: { ok: false, error: reply.error ?? "unknown", message: reply.message };
+}
+
+function uploadOutcome(reply: Reply): UploadOutcome {
+	if (reply.type !== "upload_result") {
+		return { ok: false, error: "unexpected" };
+	}
+	if (reply.ok && reply.url) {
+		return { ok: true, url: reply.url, path: reply.path, reused: reply.reused };
+	}
+	return { ok: false, error: reply.error ?? "unknown", message: reply.message };
 }
 
 function describe(err: unknown): string {

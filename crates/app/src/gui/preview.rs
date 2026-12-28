@@ -11,6 +11,7 @@ use super::state::WindowParams;
 use super::ui::Page;
 use super::window::MainWindow;
 use crate::config::{Capture, Config};
+use crate::share::ShareStage;
 
 const PREVIEW_SECONDS: u64 = 240;
 
@@ -31,8 +32,8 @@ impl ClipsBackend for NoClips {
 
     fn reveal(&self, _: &Path) {}
 
-    fn copy_file(&self, _: &Path) -> anyhow::Result<()> {
-        Ok(())
+    fn levels(&self, _: &Path) -> Option<std::sync::Arc<hindsight_core::library::LevelMap>> {
+        None
     }
 }
 
@@ -93,6 +94,9 @@ fn preview_window() {
     let window = MainWindow::open(params).expect("opening the preview window");
     if env("HINDSIGHT_PREVIEW_PAGE") == "settings" {
         window.show_page(Page::Settings);
+    }
+    if let Ok(percent) = env("HINDSIGHT_PREVIEW_UPLOAD").parse() {
+        window.share_stage(Path::new("clip.mp4"), ShareStage::Sending(percent));
     }
     eprintln!("preview pid {}", std::process::id());
     let deadline = Instant::now() + Duration::from_secs(PREVIEW_SECONDS);

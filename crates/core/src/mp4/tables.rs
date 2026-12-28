@@ -4,7 +4,6 @@ use super::error::Mp4Error;
 use super::plan::ClipPlan;
 use super::timing::{MOVIE_TIMESCALE, sample_deltas, ticks_to_movie, to_ticks};
 use crate::buffer::index::{SampleEntry, TrackId};
-use crate::buffer::layout::{ChunkFile, chunk_path};
 
 pub const VIDEO_TIMESCALE: u32 = 90_000;
 pub const EMPTY_EDIT: i64 = -1;
@@ -246,10 +245,7 @@ fn lay_out_runs(plan: &ClipPlan, timings: &[Option<Timing>]) -> Result<RunLayout
                 offset: cursor,
             });
             copies.push(CopyRun {
-                path: plan
-                    .source_file
-                    .clone()
-                    .unwrap_or_else(|| chunk_path(&plan.dir, chunk.key, ChunkFile::for_track(track))),
+                path: plan.file_for(chunk.key, track),
                 offset: first.offset,
                 len,
             });

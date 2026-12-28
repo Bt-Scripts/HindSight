@@ -24,6 +24,13 @@ pub const CLOSE_CODE_UNAUTHORIZED: u16 = 4001;
 pub trait ControlHandler: Send + Sync + 'static {
     fn status(&self) -> StatusInfo;
     fn save_clip(&self, seconds: u32) -> Result<SaveOutcome, SaveFailure>;
+
+    fn upload_latest(&self) -> Result<UploadOutcome, SaveFailure> {
+        Err(SaveFailure {
+            code: ErrorCode::NotConfigured,
+            message: "Uploading clips is not set up in this app.".to_string(),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,6 +45,13 @@ pub struct SaveOutcome {
     pub path: PathBuf,
     pub seconds: u32,
     pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UploadOutcome {
+    pub path: PathBuf,
+    pub url: String,
+    pub reused: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

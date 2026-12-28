@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use hindsight_core::control::{
     ControlHandler, ErrorCode, SaveFailure, SaveOutcome, ServerConfig, ServerHandle, StatusInfo,
-    read_connection_file, remove_connection_file, start, write_connection_file,
+    UploadOutcome, read_connection_file, remove_connection_file, start, write_connection_file,
 };
 use serde_json::{Value, json};
 use tungstenite::client::IntoClientRequest;
@@ -43,6 +43,34 @@ impl ControlHandler for FakeHandler {
             path: PathBuf::from("C:\\Clips\\clip.mp4"),
             seconds: seconds.min(120),
             truncated: seconds > 120,
+        })
+    }
+
+    fn upload_latest(&self) -> Result<UploadOutcome, SaveFailure> {
+        std::thread::sleep(self.save_delay);
+        Ok(UploadOutcome {
+            path: PathBuf::from("C:\\Clips\\clip.mp4"),
+            url: "https://cdn.example.test/u/abc.mp4".into(),
+            reused: false,
+        })
+    }
+}
+
+struct SaveOnlyHandler;
+
+impl ControlHandler for SaveOnlyHandler {
+    fn status(&self) -> StatusInfo {
+        StatusInfo {
+            recording: true,
+            paused: false,
+            buffer_seconds: 120,
+        }
+    }
+
+    fn save_clip(&self, _seconds: u32) -> Result<SaveOutcome, SaveFailure> {
+        Err(SaveFailure {
+            code: ErrorCode::Internal,
+            message: "unused".into(),
         })
     }
 }
@@ -167,6 +195,62 @@ fn save_clip_success_sends_started_then_result() {
         recv_json(&mut client),
         json!({"type":"save_result","id":"c1","ok":true,"path":"C:\\Clips\\clip.mp4","seconds":30,"truncated":false})
     );
+    server.stop();
+}
+
+#[test]
+fn upload_latest_sends_started_then_the_link() {
+    let server = start_server(Duration::ZERO);
+    let mut client = connect(server.port());
+    send_json(
+        &mut client,
+        json!({"type":"upload_latest","id":"u1","token":TOKEN}),
+    );
+    assert_eq!(
+        recv_json(&mut client),
+        json!({"type":"upload_started","id":"u1"})
+    );
+    assert_eq!(
+        recv_json(&mut client),
+        json!({"type":"upload_result","id":"u1","ok":true,"url":"https://cdn.example.test/u/abc.mp4","path":"C:\\Clips\\clip.mp4","reused":false})
+    );
+    server.stop();
+}
+
+#[test]
+fn upload_latest_reports_not_configured_when_the_handler_cannot_upload() {
+    let config = ServerConfig {
+        port: 0,
+        port_attempts: 1,
+        token: TOKEN.to_owned(),
+        app_version: "9.9.9".to_owned(),
+    };
+    let server = start(config, Arc::new(SaveOnlyHandler)).expect("server starts");
+    let mut client = connect(server.port());
+    send_json(
+        &mut client,
+        json!({"type":"upload_latest","id":"u2","token":TOKEN}),
+    );
+    assert_eq!(recv_json(&mut client)["type"], "upload_started");
+    let reply = recv_json(&mut client);
+    assert_eq!(reply["type"], "upload_result");
+    assert_eq!(reply["id"], "u2");
+    assert_eq!(reply["ok"], false);
+    assert_eq!(reply["error"], "not_configured");
+    server.stop();
+}
+
+#[test]
+fn upload_latest_needs_the_token() {
+    let server = start_server(Duration::ZERO);
+    let mut client = connect(server.port());
+    send_json(
+        &mut client,
+        json!({"type":"upload_latest","id":"u3","token":"wrong"}),
+    );
+    let reply = recv_json(&mut client);
+    assert_eq!(reply["type"], "error");
+    assert_eq!(reply["error"], "unauthorized");
     server.stop();
 }
 

@@ -14,6 +14,7 @@ mod notice;
 mod paths;
 mod plugin_install;
 mod ptt_key;
+mod share;
 mod shell;
 mod sources_link;
 mod single_instance;

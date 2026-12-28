@@ -17,7 +17,7 @@ use super::protocol::{
     ClientMessage, ErrorCode, ServerMessage, parse_client_message, validate_seconds,
 };
 use super::server::Shared;
-use super::{CLOSE_CODE_UNAUTHORIZED, MAX_MESSAGE_BYTES, SaveFailure};
+use super::{CLOSE_CODE_UNAUTHORIZED, ControlHandler, MAX_MESSAGE_BYTES, SaveFailure};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -25,7 +25,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const PING_INTERVAL: Duration = Duration::from_secs(30);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 const CLOSE_GRACE: Duration = Duration::from_secs(1);
-const MAX_PENDING_SAVES: usize = 4;
+const MAX_PENDING_JOBS: usize = 4;
 
 enum Flow {
     Continue,
@@ -62,7 +62,7 @@ struct Connection {
     shared: Arc<Shared>,
     outbox_tx: Sender<ServerMessage>,
     outbox_rx: Receiver<ServerMessage>,
-    pending_saves: Arc<AtomicUsize>,
+    pending_jobs: Arc<AtomicUsize>,
     last_inbound: Instant,
     last_ping: Instant,
     closing_since: Option<Instant>,
@@ -86,7 +86,7 @@ impl Connection {
             shared,
             outbox_tx,
             outbox_rx,
-            pending_saves: Arc::new(AtomicUsize::new(0)),
+            pending_jobs: Arc::new(AtomicUsize::new(0)),
             last_inbound: now,
             last_ping: now,
             closing_since: None,
@@ -267,7 +267,29 @@ impl Connection {
                 });
             }
             ClientMessage::SaveClip { id, seconds, .. } => self.start_save(id, seconds),
+            ClientMessage::UploadLatest { id, .. } => self.start_upload(id),
         }
+    }
+
+    fn too_busy(&mut self, id: &str, what: &str) -> bool {
+        if self.pending_jobs.load(Ordering::SeqCst) < MAX_PENDING_JOBS {
+            return false;
+        }
+        let message = ServerMessage::error(
+            Some(id.to_owned()),
+            ErrorCode::Busy,
+            &format!("too many {what} in progress"),
+        );
+        self.send(&message);
+        true
+    }
+
+    fn start_upload(&mut self, id: String) {
+        if self.too_busy(&id, "uploads") {
+            return;
+        }
+        self.send(&ServerMessage::UploadStarted { id: id.clone() });
+        self.spawn_worker(id, "control-upload", run_upload);
     }
 
     fn start_save(&mut self, id: String, seconds: u32) {
@@ -280,42 +302,55 @@ impl Connection {
             self.send(&message);
             return;
         }
-        if self.pending_saves.load(Ordering::SeqCst) >= MAX_PENDING_SAVES {
-            let message =
-                ServerMessage::error(Some(id), ErrorCode::Busy, "too many saves in progress");
-            self.send(&message);
+        if self.too_busy(&id, "saves") {
             return;
         }
         self.send(&ServerMessage::SaveStarted { id: id.clone() });
-        self.spawn_save_worker(id, seconds);
+        self.spawn_worker(id, "control-save", move |handler, id| {
+            run_save(handler, id, seconds)
+        });
     }
 
-    fn spawn_save_worker(&mut self, id: String, seconds: u32) {
-        self.pending_saves.fetch_add(1, Ordering::SeqCst);
+    fn spawn_worker<F>(&mut self, id: String, name: &str, job: F)
+    where
+        F: FnOnce(&dyn ControlHandler, &str) -> ServerMessage + Send + 'static,
+    {
+        self.pending_jobs.fetch_add(1, Ordering::SeqCst);
         let handler = Arc::clone(&self.shared.handler);
         let outbox = self.outbox_tx.clone();
-        let pending = Arc::clone(&self.pending_saves);
+        let pending = Arc::clone(&self.pending_jobs);
         let worker_id = id.clone();
-        let spawned = thread::Builder::new()
-            .name("control-save".into())
-            .spawn(move || {
-                let reply = run_save(handler.as_ref(), &worker_id, seconds);
-                let _ = outbox.send(reply);
-                pending.fetch_sub(1, Ordering::SeqCst);
-            });
+        let spawned = thread::Builder::new().name(name.into()).spawn(move || {
+            let reply = job(handler.as_ref(), &worker_id);
+            let _ = outbox.send(reply);
+            pending.fetch_sub(1, Ordering::SeqCst);
+        });
         if spawned.is_err() {
-            self.pending_saves.fetch_sub(1, Ordering::SeqCst);
-            let reply = ServerMessage::save_failure(
-                &id,
+            self.pending_jobs.fetch_sub(1, Ordering::SeqCst);
+            let reply = ServerMessage::error(
+                Some(id),
                 ErrorCode::Internal,
-                "could not start save worker".into(),
+                "could not start a worker thread",
             );
             self.send(&reply);
         }
     }
 }
 
-fn run_save(handler: &dyn super::ControlHandler, id: &str, seconds: u32) -> ServerMessage {
+fn run_upload(handler: &dyn ControlHandler, id: &str) -> ServerMessage {
+    let result = panic::catch_unwind(AssertUnwindSafe(|| handler.upload_latest()));
+    match result {
+        Ok(Ok(outcome)) => {
+            ServerMessage::upload_success(id, &outcome.path, &outcome.url, outcome.reused)
+        }
+        Ok(Err(SaveFailure { code, message })) => ServerMessage::upload_failure(id, code, message),
+        Err(_) => {
+            ServerMessage::upload_failure(id, ErrorCode::Internal, "upload handler panicked".into())
+        }
+    }
+}
+
+fn run_save(handler: &dyn ControlHandler, id: &str, seconds: u32) -> ServerMessage {
     let result = panic::catch_unwind(AssertUnwindSafe(|| handler.save_clip(seconds)));
     match result {
         Ok(Ok(outcome)) => {

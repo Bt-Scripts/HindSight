@@ -124,10 +124,76 @@ pub fn save_failed(failure: &SaveFailure) -> Notice {
     }
 }
 
+pub fn expires_in(expires_at: u64, now: u64) -> String {
+    const HOUR: u64 = 3600;
+    const DAY: u64 = 24 * HOUR;
+    let left = expires_at.saturating_sub(now);
+    match (left / DAY, left / HOUR) {
+        (0, 0) => "within the hour".to_string(),
+        (0, 1) => "in 1 hour".to_string(),
+        (0, hours) => format!("in {hours} hours"),
+        (1, _) => "in 1 day".to_string(),
+        (days, _) => format!("in {days} days"),
+    }
+}
+
+pub struct SharedClip<'a> {
+    pub name: &'a str,
+    pub reused: bool,
+    pub expires_at: u64,
+    pub dm_error: Option<&'a str>,
+    pub copied: bool,
+}
+
+pub fn clip_shared(clip: &SharedClip, now: u64) -> Notice {
+    let title = if clip.copied { "Clip link copied" } else { "Clip uploaded" };
+    let deleted = format!("Deleted {}", expires_in(clip.expires_at, now));
+    let detail = match (clip.dm_error, clip.reused) {
+        (Some(error), _) => format!("Discord DM not sent: {error}"),
+        (None, true) => format!("Already uploaded \u{00B7} {deleted}"),
+        (None, false) => format!("Sent to Discord \u{00B7} {deleted}"),
+    };
+    Notice { title: title.to_string(), body: format!("{}\n{detail}", clip.name) }
+}
+
+pub fn share_failed(message: &str) -> Notice {
+    Notice { title: "Upload failed".to_string(), body: message.to_string() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    const NOW: u64 = 1_765_713_600;
+
+    #[test]
+    fn expiry_reads_in_days_then_hours() {
+        assert_eq!(expires_in(NOW + 14 * 86_400, NOW), "in 14 days");
+        assert_eq!(expires_in(NOW + 86_400 + 5, NOW), "in 1 day");
+        assert_eq!(expires_in(NOW + 5 * 3600, NOW), "in 5 hours");
+        assert_eq!(expires_in(NOW + 3600, NOW), "in 1 hour");
+        assert_eq!(expires_in(NOW + 10, NOW), "within the hour");
+        assert_eq!(expires_in(NOW - 10, NOW), "within the hour");
+    }
+
+    #[test]
+    fn shared_notice_says_copied_sent_and_when_it_goes() {
+        let clip = SharedClip { name: "a.mp4", reused: false, expires_at: NOW + 14 * 86_400, dm_error: None, copied: true };
+        let n = clip_shared(&clip, NOW);
+        assert_eq!(n.title, "Clip link copied");
+        assert_eq!(n.body, "a.mp4\nSent to Discord \u{00B7} Deleted in 14 days");
+        let again = clip_shared(&SharedClip { reused: true, ..clip }, NOW);
+        assert_eq!(again.body, "a.mp4\nAlready uploaded \u{00B7} Deleted in 14 days");
+        let no_dm = clip_shared(&SharedClip { dm_error: Some("DMs are closed."), copied: false, ..clip }, NOW);
+        assert_eq!(no_dm.title, "Clip uploaded");
+        assert_eq!(no_dm.body, "a.mp4\nDiscord DM not sent: DMs are closed.");
+    }
+
+    #[test]
+    fn share_failure_notice_carries_the_reason() {
+        assert_eq!(share_failed("offline"), Notice { title: "Upload failed".into(), body: "offline".into() });
+    }
 
     fn outcome(seconds: u32, truncated: bool) -> SaveOutcome {
         SaveOutcome {

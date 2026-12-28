@@ -11,6 +11,7 @@ pub enum AnimKey {
     Scroll(ScrollId),
     Bar(ScrollId),
     Snack,
+    Levels,
 }
 
 #[derive(Clone, Copy, Debug)]

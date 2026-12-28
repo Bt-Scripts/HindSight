@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use std::cell::RefCell;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, PAINTSTRUCT};
@@ -15,13 +16,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, w};
 
-use super::model::StatusModel;
+use super::model::{ShareOutcome, StatusModel};
 use super::win32::{
     apply_dark_frame, cursor_monitor_dpi, initial_frame, min_track, mods, point, quiet_frame, register_class, track_leave,
 };
 use super::state::{Deferred, WindowParams, WindowState};
 use super::folder;
 use crate::config::Config;
+use crate::share::ShareStage;
 
 const CLASS_NAME: PCWSTR = w!("Hindsight.Window");
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -32,9 +34,12 @@ const NO_ACTIVATE_ENV: &str = "HINDSIGHT_TEST_NOACTIVATE";
 
 type Shared = RefCell<WindowState>;
 
+type Pending = Box<dyn FnOnce(&mut WindowState)>;
+
 pub struct MainWindow {
     hwnd: HWND,
     state: Rc<Shared>,
+    pending: RefCell<Vec<Pending>>,
 }
 
 impl MainWindow {
@@ -80,7 +85,7 @@ impl MainWindow {
         };
         apply_dark_frame(hwnd);
         show(hwnd, quiet);
-        Ok(Self { hwnd, state })
+        Ok(Self { hwnd, state, pending: RefCell::new(Vec::new()) })
     }
 
     fn is_quiet(&self) -> bool {
@@ -131,11 +136,39 @@ impl MainWindow {
         self.update(WindowState::thumbnails_updated);
     }
 
+    pub fn levels_updated(&self) {
+        self.update(WindowState::levels_updated);
+    }
+
+    pub fn share_finished(&self, clip: Option<&Path>, outcome: ShareOutcome, show: bool) {
+        let clip = clip.map(Path::to_path_buf);
+        self.update_later(move |s| s.share_finished(clip.as_deref(), outcome, show));
+    }
+
+    pub fn share_stage(&self, clip: &Path, stage: ShareStage) {
+        let clip = clip.to_path_buf();
+        self.update_later(move |s| s.share_stage(clip, stage));
+    }
+
+    pub fn copy_finished(&self, clip: PathBuf, result: Result<(), String>) {
+        self.update_later(move |s| s.copy_finished(&clip, result));
+    }
+
+    fn update_later(&self, change: impl FnOnce(&mut WindowState) + 'static) {
+        self.pending.borrow_mut().push(Box::new(change));
+        self.update(|_| {});
+    }
+
     fn update(&self, change: impl FnOnce(&mut WindowState)) {
         match self.state.try_borrow_mut() {
-            Ok(mut state) if !state.closed => change(&mut state),
+            Ok(mut state) if !state.closed => {
+                for apply in self.pending.take() {
+                    apply(&mut state);
+                }
+                change(&mut state);
+            }
             Ok(_) => {}
-            Err(_) => tracing::warn!("window is busy, update skipped"),
+            Err(_) => tracing::warn!("window is busy, update deferred"),
         }
     }
 }

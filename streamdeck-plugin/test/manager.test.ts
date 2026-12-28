@@ -194,6 +194,93 @@ describe("save flow", () => {
 	});
 });
 
+describe("upload flow", () => {
+	it("sends upload_latest with a unique id and resolves with the link", async () => {
+		const server = await serve((message, socket) => {
+			if (message.type === "upload_latest") {
+				reply(socket, { type: "upload_started", id: message.id as string });
+				reply(socket, {
+					type: "upload_result",
+					id: message.id as string,
+					ok: true,
+					url: "https://cdn.example.test/u/a.mp4",
+					path: "C:\\clips\\a.mp4",
+					reused: false,
+				});
+			}
+		});
+		const manager = await connected(server);
+		let started = 0;
+
+		const outcome = await manager.uploadLatest({ onStarted: () => started++ });
+
+		assert.deepEqual(outcome, { ok: true, url: "https://cdn.example.test/u/a.mp4", path: "C:\\clips\\a.mp4", reused: false });
+		assert.equal(started, 1);
+		const uploads = server.received.filter((m) => m.type === "upload_latest");
+		assert.equal(uploads.length, 1);
+		assert.equal(uploads[0]?.token, TOKEN);
+		assert.equal(typeof uploads[0]?.id, "string");
+	});
+
+	it("reports the error code when the upload fails", async () => {
+		const server = await serve((message, socket) => {
+			if (message.type === "upload_latest") {
+				reply(socket, { type: "upload_result", id: message.id as string, ok: false, error: "not_configured", message: "set share.server" });
+			}
+		});
+		const manager = await connected(server);
+
+		const outcome = await manager.uploadLatest();
+
+		assert.deepEqual(outcome, { ok: false, error: "not_configured", message: "set share.server" });
+	});
+
+	it("does not mix up a save and an upload running together", async () => {
+		const server = await serve((message, socket) => {
+			if (message.type === "upload_latest") {
+				setTimeout(() => reply(socket, { type: "upload_result", id: message.id as string, ok: true, url: "https://x/u/b.mp4" }), 20);
+			}
+			if (message.type === "save_clip") {
+				reply(socket, { type: "save_result", id: message.id as string, ok: true, path: "C:\\a.mp4", seconds: 60, truncated: false });
+			}
+		});
+		const manager = await connected(server);
+
+		const [upload, save] = await Promise.all([manager.uploadLatest(), manager.save(60)]);
+
+		assert.equal(upload.ok && upload.url, "https://x/u/b.mp4");
+		assert.equal(save.ok && save.path, "C:\\a.mp4");
+	});
+
+	it("waits longer than a save but still times out", async () => {
+		const server = await serve();
+		const manager = track(
+			makeManager(() => ({ port: server.port, token: TOKEN }), { saveTimeoutMs: 20, uploadTimeoutMs: 80 }),
+		);
+		manager.start();
+		await waitFor(() => manager.isConnected, "connected state");
+
+		const began = Date.now();
+		const outcome = await manager.uploadLatest();
+
+		assert.deepEqual(outcome, { ok: false, error: "timeout" });
+		assert.ok(Date.now() - began >= 70);
+	});
+
+	it("fails immediately when not connected, and when the connection drops", async () => {
+		const offline = track(makeManager(() => undefined));
+		assert.deepEqual(await offline.uploadLatest(), { ok: false, error: "not_connected" });
+
+		const server = await serve();
+		const manager = await connected(server);
+		const pending = manager.uploadLatest();
+		await waitFor(() => server.received.some((m) => m.type === "upload_latest"), "upload request");
+		server.sockets[0]?.terminate();
+
+		assert.deepEqual(await pending, { ok: false, error: "disconnected" });
+	});
+});
+
 describe("reconnect", () => {
 	it("reconnects and says hello again after the server drops the socket", async () => {
 		const server = await serve();

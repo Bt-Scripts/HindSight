@@ -1,9 +1,10 @@
 use anyhow::{Context, Result};
 use hindsight_core::library::{
-    ClipEntry, ClipWatcher, Player, ThumbnailCache, copy_file_to_clipboard, delete_to_recycle_bin,
-    reveal_in_explorer, scan_clips,
+    ClipEntry, ClipWatcher, LevelCache, LevelMap, Player, ShareCopies, ThumbnailCache,
+    delete_to_recycle_bin, reveal_in_explorer, scan_clips,
 };
 use std::cell::RefCell;
+use std::sync::Arc;
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::HWND;
 
@@ -14,21 +15,25 @@ use crate::ui::UiNotifier;
 pub struct ClipLibrary {
     dir: RefCell<PathBuf>,
     cache: ThumbnailCache,
+    levels: LevelCache,
+    copies: Arc<ShareCopies>,
     watcher: RefCell<Option<ClipWatcher>>,
-    owner: HWND,
     notifier: UiNotifier<AppEvent>,
 }
 
 impl ClipLibrary {
-    pub fn new(dir: PathBuf, cache_dir: &Path, owner: HWND, notifier: UiNotifier<AppEvent>) -> Result<Self> {
+    pub fn new(dir: PathBuf, cache_dir: &Path, levels_dir: &Path, copies: Arc<ShareCopies>, notifier: UiNotifier<AppEvent>) -> Result<Self> {
         std::fs::create_dir_all(cache_dir).with_context(|| format!("creating {}", cache_dir.display()))?;
         let cache = ThumbnailCache::new(cache_dir).context("starting the thumbnail cache")?;
         forward_thumbnails(&cache, notifier.clone());
+        let levels = LevelCache::new(levels_dir).context("starting the audio level cache")?;
+        forward_levels(&levels, notifier.clone());
         let library = Self {
             dir: RefCell::new(dir),
             cache,
+            levels,
+            copies,
             watcher: RefCell::new(None),
-            owner,
             notifier,
         };
         library.watch();
@@ -83,6 +88,18 @@ fn forward_thumbnails(cache: &ThumbnailCache, notifier: UiNotifier<AppEvent>) {
     }
 }
 
+fn forward_levels(levels: &LevelCache, notifier: UiNotifier<AppEvent>) {
+    let events = levels.events();
+    let spawned = std::thread::Builder::new().name("levels-relay".into()).spawn(move || {
+        for _ in events.iter() {
+            notifier.send(AppEvent::LevelsReady);
+        }
+    });
+    if let Err(e) = spawned {
+        tracing::warn!("starting audio level relay: {e}");
+    }
+}
+
 fn to_item(entry: &ClipEntry) -> ClipItem {
     ClipItem {
         path: entry.path.clone(),
@@ -99,6 +116,7 @@ impl ClipsBackend for ClipLibrary {
         match scan_clips(&dir) {
             Ok(entries) => {
                 self.cache.prune(&entries);
+                self.levels.prune(&entries);
                 entries.iter().map(to_item).collect()
             }
             Err(e) => {
@@ -117,6 +135,8 @@ impl ClipsBackend for ClipLibrary {
     }
 
     fn delete(&self, path: &Path) -> Result<()> {
+        self.levels.release(path);
+        self.copies.forget(path);
         delete_to_recycle_bin(path).with_context(|| format!("deleting {}", path.display()))?;
         self.cache.forget(path);
         Ok(())
@@ -128,8 +148,12 @@ impl ClipsBackend for ClipLibrary {
         }
     }
 
-    fn copy_file(&self, path: &Path) -> Result<()> {
-        copy_file_to_clipboard(self.owner, path).with_context(|| format!("copying {}", path.display()))
+    fn levels(&self, path: &Path) -> Option<Arc<LevelMap>> {
+        self.levels.get(path)
+    }
+
+    fn release(&self, path: &Path) {
+        self.levels.release(path);
     }
 }
 

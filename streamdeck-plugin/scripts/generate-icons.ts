@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { arrowPoints, GLYPH, monoGlyphSvg, PALETTE, type Point } from "../src/glyph";
-import { keyImageSvg } from "../src/key-image";
+import { keyImageSvg, monoUploadSvg, uploadKeySvg } from "../src/key-image";
 
 const SAMPLES = 6;
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "com.hindsight.replay.sdPlugin");
@@ -151,3 +151,5 @@ emit("imgs/plugin/marketplace@2x.png", encodePng(512, renderPlate(512)));
 emit("imgs/plugin/category-icon.svg", monoGlyphSvg(28, "#FFFFFF"));
 emit("imgs/actions/save-clip/icon.svg", monoGlyphSvg(20, "#FFFFFF"));
 emit("imgs/actions/save-clip/key.svg", keyImageSvg("normal", 3));
+emit("imgs/actions/upload-latest/icon.svg", monoUploadSvg(20, "#FFFFFF"));
+emit("imgs/actions/upload-latest/key.svg", uploadKeySvg("normal"));

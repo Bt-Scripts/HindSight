@@ -38,6 +38,21 @@
 					"TitleAlignment": "top"
 				}
 			]
+		},
+		{
+			"UUID": "com.hindsight.replay.upload-latest",
+			"Name": "Upload Latest Clip",
+			"Tooltip": "Upload your newest clip, copy its link and DM it on Discord",
+			"Icon": "imgs/actions/upload-latest/icon",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/actions/upload-latest/key",
+					"TitleAlignment": "top"
+				}
+			]
 		}
 	]
 }

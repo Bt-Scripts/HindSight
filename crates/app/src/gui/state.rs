@@ -17,6 +17,7 @@ use super::pages::settings::{self, SettingsContext, SettingsPage};
 use super::pages::sidebar;
 use super::pages::source_model::{self, SourceLists};
 use super::tokens::{BG, SIDEBAR_W};
+use super::transfer::Transfers;
 use super::trim_job::TrimJob;
 use super::ui::{Frame, Id, Input, Page};
 use crate::config::Config;
@@ -28,7 +29,7 @@ pub const NOTE_TIMER: usize = 4;
 pub const TRIM_TIMER: usize = 5;
 pub const TRIM_POLL_MS: u32 = 100;
 const ANIM_INTERVAL_MS: u32 = 15;
-const PLAYBACK_INTERVAL_MS: u32 = 100;
+const PLAYBACK_INTERVAL_MS: u32 = 33;
 pub const SNACK_MS: u32 = 2200;
 pub const NOTE_MS: u32 = 4000;
 
@@ -78,6 +79,7 @@ pub struct WindowState {
     pub deferred: Option<Deferred>,
     pub swallow_char: bool,
     pub trim_job: Option<TrimJob>,
+    pub transfers: Transfers,
     timers: Timers,
 }
 
@@ -112,6 +114,7 @@ impl WindowState {
             deferred: None,
             swallow_char: false,
             trim_job: None,
+            transfers: Transfers::default(),
             timers: Timers::default(),
         })
     }
@@ -174,6 +177,7 @@ impl WindowState {
         let busy = self.trim_job.is_some();
         let (width, height) = self.size;
         let source = source_model::current(&self.config.capture, &self.source_lists);
+        let transfer = self.transfers.label();
         let Self { hwnd, gfx, anim, input, page, clips, player, settings, overlay, snack, status, config, backend, .. } = self;
         let rendered = gfx.render(*hwnd, width, height, BG, |c| {
             let mut f = Frame { c, input, anim };
@@ -203,7 +207,7 @@ impl WindowState {
                     settings::draw(&mut f, settings, content, &ctx);
                 }
             }
-            draw_snack(&mut f, snack, content);
+            draw_snack(&mut f, snack, transfer.as_deref(), content);
             if let Some(active) = overlay.as_mut() {
                 overlay::draw(&mut f, active, client);
             }
@@ -298,7 +302,14 @@ impl WindowState {
     }
 }
 
-fn draw_snack(f: &mut Frame, snack: &mut Option<(String, bool)>, area: Rect) {
+fn draw_snack(f: &mut Frame, snack: &mut Option<(String, bool)>, transfer: Option<&str>, area: Rect) {
+    let has_message = snack.as_ref().is_some_and(|(_, visible)| *visible);
+    if let Some(label) = transfer.filter(|_| !has_message) {
+        let alpha = f.anim.toggle(AnimKey::Snack, true);
+        overlay::draw_snack(f, label, area, alpha);
+        *snack = Some((label.to_string(), false));
+        return;
+    }
     let Some((text, visible)) = snack.as_ref() else {
         return;
     };

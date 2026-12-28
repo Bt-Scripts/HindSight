@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 use crate::audio::AudioError;
+use crate::mp4::Mp4Error;
 
 #[derive(Debug, Error)]
 pub enum LibraryError {
@@ -35,6 +36,10 @@ pub enum LibraryError {
     Aborted,
     #[error("the parent window handle is not valid")]
     InvalidWindow,
+    #[error("the microphone could not be mixed in: {0}")]
+    Mix(#[source] Mp4Error),
+    #[error("the clip changed while it was being prepared, try again")]
+    ClipChanged,
     #[error("path is not usable here: {0}")]
     BadPath(PathBuf),
 }

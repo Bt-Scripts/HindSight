@@ -20,6 +20,7 @@ pub struct Config {
     pub hotkey: Hotkey,
     pub server: Server,
     pub capture: Capture,
+    pub share: Share,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -144,6 +145,19 @@ impl Default for Server {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Share {
+    pub server: String,
+    pub key: String,
+}
+
+impl Share {
+    pub fn is_set(&self) -> bool {
+        !self.server.trim().is_empty() && !self.key.trim().is_empty()
+    }
+}
+
 #[derive(Debug)]
 pub struct Loaded {
     pub config: Config,
@@ -200,6 +214,10 @@ impl Config {
         };
         let (capture, capture_warnings) = self.capture.sanitized_for(minutes);
         warnings.extend(capture_warnings);
+        let share = Share {
+            server: self.share.server.trim().trim_end_matches('/').to_string(),
+            key: self.share.key.trim().to_string(),
+        };
         let config = Self {
             video: Video {
                 fps,
@@ -223,6 +241,7 @@ impl Config {
                 ..self.server.clone()
             },
             capture,
+            share,
             ..self.clone()
         };
         (config, warnings)
@@ -327,6 +346,18 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("hindsight-test-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         dir.join("config.toml")
+    }
+
+    #[test]
+    fn share_settings_are_trimmed_and_only_set_with_both_parts() {
+        let config = Config::parse("[share]\nserver = \" https://portal.example.test/ \"\nkey = \" abc \"\n").expect("parse");
+        let (clean, warnings) = config.sanitized();
+        assert!(warnings.is_empty());
+        assert_eq!(clean.share.server, "https://portal.example.test");
+        assert_eq!(clean.share.key, "abc");
+        assert!(clean.share.is_set());
+        assert!(!Share { server: "https://x".into(), key: " ".into() }.is_set());
+        assert!(!Config::default().share.is_set());
     }
 
     #[test]

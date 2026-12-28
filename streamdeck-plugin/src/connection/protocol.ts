@@ -9,7 +9,10 @@ export type ErrorCode =
 	| "busy"
 	| "not_recording"
 	| "disk_full"
-	| "internal";
+	| "internal"
+	| "not_configured"
+	| "no_clips"
+	| "upload_failed";
 
 export type HelloReply = {
 	type: "hello";
@@ -33,6 +36,19 @@ export type SaveResult = {
 	message?: string;
 };
 
+export type UploadStarted = { type: "upload_started"; id: string };
+
+export type UploadResult = {
+	type: "upload_result";
+	id: string;
+	ok: boolean;
+	url?: string;
+	path?: string;
+	reused?: boolean;
+	error?: string;
+	message?: string;
+};
+
 export type ServerError = {
 	type: "error";
 	id?: string;
@@ -44,6 +60,8 @@ export type ServerMessage =
 	| HelloReply
 	| SaveStarted
 	| SaveResult
+	| UploadStarted
+	| UploadResult
 	| ServerError
 	| { type: "pong" }
 	| { type: "status"; ok: boolean; recording?: boolean; paused?: boolean; buffer_seconds?: number };
@@ -54,6 +72,10 @@ export function helloRequest(token: string): string {
 
 export function saveClipRequest(id: string, seconds: number, token: string): string {
 	return JSON.stringify({ type: "save_clip", id, seconds, token });
+}
+
+export function uploadLatestRequest(id: string, token: string): string {
+	return JSON.stringify({ type: "upload_latest", id, token });
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

@@ -34,6 +34,7 @@ impl WindowState {
             }
             Id::Reveal => self.with_player_path(|state, path| state.backend.reveal(path)),
             Id::CopyFile => self.with_player_path(|state, path| state.copy_clip(path)),
+            Id::ShareLink => self.with_player_path(|state, path| state.share_clip(path)),
             Id::Delete => self.with_player_path(|state, path| state.confirm_delete(path)),
             Id::Trim | Id::TrimCancel if self.trim_job.is_none() => {
                 if let Some(player) = self.player.as_mut() {
@@ -113,6 +114,9 @@ impl WindowState {
         self.close_overlay();
         let opened = self.video.open(self.hwnd, &clip.path);
         self.player = Some(Player::new(clip, opened));
+        self.anim.snap(super::anim::AnimKey::Levels, 0.0);
+        self.sync_player_upload();
+        self.load_levels();
         self.input.focus = None;
         self.invalidate();
     }
@@ -153,6 +157,7 @@ impl WindowState {
             item("Play", Icon::Play, MenuAction::Play(index)),
             item("Show in folder", Icon::Folder, MenuAction::Reveal(index)),
             item("Copy file", Icon::Copy, MenuAction::Copy(index)),
+            item("Copy share link", Icon::External, MenuAction::Share(index)),
             MenuItem { danger: true, separator_before: true, ..item("Delete", Icon::Trash, MenuAction::Delete(index)) },
         ];
         self.clips.active_card = Some(index);
@@ -199,6 +204,11 @@ impl WindowState {
             MenuAction::Copy(i) => {
                 if let Some(path) = path_of(self, i) {
                     self.copy_clip(&path);
+                }
+            }
+            MenuAction::Share(i) => {
+                if let Some(path) = path_of(self, i) {
+                    self.share_clip(&path);
                 }
             }
             MenuAction::Delete(i) => {
@@ -249,6 +259,7 @@ impl WindowState {
         if replace {
             player.video = None;
             player.bounds = None;
+            self.backend.release(&player.clip.path);
         }
         match TrimJob::start(player.clip.path.clone(), replace, trim.start, trim.end) {
             Ok(job) => {
@@ -309,7 +320,7 @@ impl WindowState {
         }
     }
 
-    fn error_dialog(&mut self, title: &str, error: &anyhow::Error) {
+    pub fn error_dialog(&mut self, title: &str, error: &anyhow::Error) {
         self.overlay = Some(Overlay::Dialog(Dialog {
             title: title.to_string(),
             emphasis: String::new(),
@@ -343,13 +354,6 @@ impl WindowState {
                 self.show_snack("Moved to the Recycle Bin");
             }
             Err(e) => self.error_dialog("Could not delete the clip", &e),
-        }
-    }
-
-    fn copy_clip(&mut self, path: &Path) {
-        match self.backend.copy_file(path) {
-            Ok(()) => self.show_snack("File copied to the clipboard"),
-            Err(e) => self.error_dialog("Could not copy the clip", &e),
         }
     }
 
@@ -390,6 +394,23 @@ impl WindowState {
         let items = self.backend.list();
         self.clips.set_items(items);
         self.invalidate();
+    }
+
+    pub fn levels_updated(&mut self) {
+        self.load_levels();
+        self.invalidate();
+    }
+
+    fn load_levels(&mut self) {
+        let Some(player) = self.player.as_mut() else {
+            return;
+        };
+        if player.levels.is_some() {
+            return;
+        }
+        if let Some(levels) = self.backend.levels(&player.clip.path) {
+            player.levels = Some(levels);
+        }
     }
 
     pub fn thumbnails_updated(&mut self) {

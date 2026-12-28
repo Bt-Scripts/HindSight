@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { PALETTE } from "../src/glyph";
-import { keyImageSvg, keyImageUri, keyLabel } from "../src/key-image";
+import { keyImageSvg, keyImageUri, keyLabel, uploadKeySvg, uploadKeyUri, uploadLabel } from "../src/key-image";
 
 describe("key images", () => {
 	it("shows the clip length on the normal and disconnected states", () => {
@@ -50,5 +50,31 @@ describe("key images", () => {
 		assert.ok(uri.startsWith(prefix));
 		assert.equal(decodeURIComponent(uri.slice(prefix.length)), keyImageSvg("normal", 5));
 		assert.ok(!uri.includes("#"));
+	});
+});
+
+describe("upload key images", () => {
+	it("labels each state", () => {
+		assert.equal(uploadLabel("normal"), "UPLOAD");
+		assert.equal(uploadLabel("uploading"), "SENDING");
+		assert.equal(uploadLabel("disconnected"), "UPLOAD");
+		assert.ok(uploadKeySvg("uploading").includes(">SENDING<"));
+	});
+
+	it("draws a distinct, flat image for each state and dims when disconnected", () => {
+		const states = ["normal", "uploading", "disconnected"] as const;
+		assert.equal(new Set(states.map((s) => uploadKeySvg(s))).size, 3);
+		for (const state of states) {
+			assert.ok(!/gradient|filter|shadow|opacity/i.test(uploadKeySvg(state)), state);
+		}
+		assert.ok(uploadKeySvg("normal").includes(PALETTE.ink));
+		assert.ok(!uploadKeySvg("disconnected").includes(PALETTE.ink));
+	});
+
+	it("encodes as an svg data uri that round-trips", () => {
+		const uri = uploadKeyUri("normal");
+		const prefix = "data:image/svg+xml;charset=utf8,";
+		assert.ok(uri.startsWith(prefix));
+		assert.equal(decodeURIComponent(uri.slice(prefix.length)), uploadKeySvg("normal"));
 	});
 });

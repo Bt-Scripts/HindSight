@@ -1,6 +1,7 @@
 import streamDeck from "@elgato/streamdeck";
 
 import { SaveClip } from "./actions/save-clip";
+import { UploadLatest } from "./actions/upload-latest";
 import { createEndpointResolver } from "./connection/endpoint";
 import { ConnectionManager } from "./connection/manager";
 import { GlobalSettingsStore } from "./global-settings";
@@ -16,6 +17,7 @@ const manager = new ConnectionManager({
 });
 
 streamDeck.actions.registerAction(new SaveClip(manager));
+streamDeck.actions.registerAction(new UploadLatest(manager));
 
 await streamDeck.connect();
 

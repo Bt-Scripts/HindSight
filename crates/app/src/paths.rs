@@ -13,9 +13,12 @@ pub struct AppPaths {
     pub config_dir: PathBuf,
     pub config_file: PathBuf,
     pub connection_file: PathBuf,
+    pub links_file: PathBuf,
     pub logs_dir: PathBuf,
     pub buffer_dir: PathBuf,
     pub thumbs_dir: PathBuf,
+    pub levels_dir: PathBuf,
+    pub share_dir: PathBuf,
     pub default_clips_dir: PathBuf,
 }
 
@@ -27,10 +30,13 @@ impl AppPaths {
         Ok(Self {
             config_file: config_dir.join("config.toml"),
             connection_file: config_dir.join("connection.json"),
+            links_file: config_dir.join("links.json"),
             config_dir,
             logs_dir: local_dir.join("logs"),
             buffer_dir: local_dir.join("buffer"),
             thumbs_dir: local_dir.join("thumbs"),
+            levels_dir: local_dir.join("levels"),
+            share_dir: local_dir.join("share"),
             default_clips_dir: videos.join(APP_NAME),
         })
     }

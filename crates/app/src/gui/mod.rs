@@ -18,6 +18,7 @@ mod pages;
 mod scroll;
 mod state;
 mod tokens;
+mod transfer;
 mod trim_job;
 mod ui;
 mod widgets;
@@ -25,7 +26,7 @@ mod win32;
 mod window;
 
 pub use model::{
-    AppChoice, ClipItem, ClipsBackend, LinkState, RecorderState, ScreenChoice, SourcesBackend, StatusModel, Thumb,
+    AppChoice, ClipItem, ClipsBackend, LinkState, RecorderState, ScreenChoice, ShareOutcome, SourcesBackend, StatusModel, Thumb,
     UiCommand, VideoFactory, VideoSurface,
 };
 pub use state::WindowParams;

@@ -1,3 +1,4 @@
+use hindsight_core::library::LevelMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -26,7 +27,8 @@ pub trait ClipsBackend {
     fn thumbnail(&self, path: &Path) -> Option<Thumb>;
     fn delete(&self, path: &Path) -> anyhow::Result<()>;
     fn reveal(&self, path: &Path);
-    fn copy_file(&self, path: &Path) -> anyhow::Result<()>;
+    fn levels(&self, path: &Path) -> Option<Arc<LevelMap>>;
+    fn release(&self, _path: &Path) {}
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,7 +114,15 @@ pub enum UiCommand {
     OpenClipsFolder,
     OpenSettingsFile,
     SettingsChanged(Box<Config>),
+    ShareClip(PathBuf),
+    CopyClip(PathBuf),
     Closed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShareOutcome {
+    Done(String),
+    Failed(String),
 }
 
 #[cfg(test)]

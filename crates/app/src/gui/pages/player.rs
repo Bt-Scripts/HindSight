@@ -1,12 +1,21 @@
+use hindsight_core::library::{FLOOR_DB, LevelMap, Peak, db_of};
+use std::sync::Arc;
+use std::time::Instant;
+
+use super::lanes::{self, LANE_GAP, lanes_height};
+use super::meter::{self, METER_GAP, METER_W, MeterState};
+use crate::gui::anim::AnimKey;
 use crate::gui::format::{self, Today};
 use crate::gui::geom::Rect;
 use crate::gui::gfx::{Align, Icon, TextStyle};
 use crate::gui::model::{ClipItem, VideoSurface};
+use crate::gui::transfer;
 use crate::gui::tokens::{
     ACCENT, BLACK, PAGE_PAD_X, PAGE_PAD_Y, RADIUS_CARD, RADIUS_CONTROL, SURFACE, SURFACE_ACTIVE, TEXT, TEXT_MUTED, WHITE,
 };
 use crate::gui::ui::{Frame, Id};
 use crate::gui::widgets::{self, Button, Kind};
+use crate::share::ShareStage;
 
 const TOP_H: f32 = 40.0;
 const STACK_GAP: f32 = 16.0;
@@ -40,6 +49,11 @@ pub struct Player {
     pub scrub: Option<f64>,
     pub muted_volume: Option<f32>,
     pub trim: Option<Trim>,
+    pub upload: Option<ShareStage>,
+    pub levels: Option<Arc<LevelMap>>,
+    pub meter: MeterState,
+    pub meter_from: Option<f64>,
+    pub opened_at: Instant,
 }
 
 impl Player {
@@ -54,7 +68,11 @@ impl Player {
                 (None, Some(format!("This clip could not be played. {e}")))
             }
         };
-        Self { clip, video, error, bounds: None, scrub: None, muted_volume: None, trim: None }
+        Self { clip, video, error, bounds: None, scrub: None, muted_volume: None, trim: None, upload: None, levels: None,
+            meter: MeterState::default(),
+            meter_from: None,
+            opened_at: Instant::now(),
+        }
     }
 
     pub fn duration(&self) -> f64 {
@@ -180,25 +198,54 @@ impl Player {
 pub struct PlayerLayout {
     pub top: Rect,
     pub video: Rect,
+    pub meter: Rect,
     pub controls: Rect,
 }
 
-pub fn layout(f: &Frame, r: Rect, trimming: bool) -> PlayerLayout {
+pub fn layout(f: &Frame, r: Rect, trimming: bool, lanes: usize) -> PlayerLayout {
     let pad_x = f.px(PAGE_PAD_X);
     let top = Rect::new(r.x + pad_x, r.y + f.px(PAGE_PAD_Y), r.w - 2.0 * pad_x, f.px(TOP_H));
     let stage_y = top.bottom() + f.px(STACK_GAP);
     let stage_h = r.bottom() - f.px(24.0) - stage_y;
-    let trim_reserve = if trimming { STACK_GAP + TRIM_BAR_H + TRIM_GAP + TRIM_ROW_H } else { 0.0 };
+    let trim_reserve = if trimming { STACK_GAP + TRIM_BAR_H + TRIM_GAP + lanes_height(lanes) + TRIM_ROW_H } else { 0.0 };
     let reserve = f.px(STACK_GAP + CONTROLS_H + trim_reserve);
-    let w = top.w.min((stage_h - reserve).max(0.0) * 16.0 / 9.0).floor();
+    let (video, meter) = fit(top, stage_y, stage_h - reserve, f.px(METER_W), f.px(METER_GAP));
+    let controls = Rect::new(video.x, video.bottom() + f.px(STACK_GAP), video.w, f.px(CONTROLS_H));
+    PlayerLayout { top, video, meter, controls }
+}
+
+fn fit(top: Rect, stage_y: f32, avail_h: f32, meter_w: f32, gap: f32) -> (Rect, Rect) {
+    let w = (top.w - meter_w - gap).min(avail_h.max(0.0) * 16.0 / 9.0).floor().max(0.0);
     let h = (w * 9.0 / 16.0).round();
-    let video = Rect::new((top.center_x() - w / 2.0).round(), stage_y, w, h);
-    let controls = Rect::new(video.x, video.bottom() + f.px(STACK_GAP), w, f.px(CONTROLS_H));
-    PlayerLayout { top, video, controls }
+    let x = (top.center_x() - (w + gap + meter_w) / 2.0).round();
+    let video = Rect::new(x, stage_y, w, h);
+    (video, Rect::new(video.right() + gap, stage_y, meter_w, h))
+}
+
+const METER_CATCH_UP_SECS: f64 = 0.25;
+
+fn meter_level(map: &LevelMap, previous: Option<f64>, position: f64) -> Peak {
+    match previous {
+        Some(prev) if position > prev && position - prev <= METER_CATCH_UP_SECS => map.combined_between(prev, position),
+        _ => map.combined_at(position),
+    }
+}
+
+fn draw_meter(f: &mut Frame, player: &mut Player, r: Rect) {
+    let position = player.position();
+    let previous = player.meter_from.replace(position);
+    let level = player.levels.as_ref().map_or([FLOOR_DB; 2], |map| {
+        let peak = meter_level(map, previous, position);
+        [db_of(peak[0]), db_of(peak[1])]
+    });
+    let hold = player.meter.update(level, player.opened_at.elapsed().as_secs_f64());
+    let alpha = f.anim.toggle(AnimKey::Levels, player.levels.is_some());
+    meter::draw(f, r, level, hold, alpha);
 }
 
 pub fn draw(f: &mut Frame, player: &mut Player, r: Rect, today: Option<Today>, hide_video: bool, busy: bool) {
-    let parts = layout(f, r, player.trim.is_some());
+    let lane_count = player.levels.as_ref().map_or(0, |map| map.tracks.len());
+    let parts = layout(f, r, player.trim.is_some(), lane_count);
     draw_top(f, player, parts.top, today);
     let radius = f.px(RADIUS_CARD);
     f.c.fill_round(parts.video, radius, BLACK);
@@ -209,11 +256,20 @@ pub fn draw(f: &mut Frame, player: &mut Player, r: Rect, today: Option<Today>, h
     } else if busy && player.video.is_none() {
         f.c.text("Trimming\u{2026}", TextStyle::Body, TEXT_MUTED, parts.video, Align::Center);
     }
+    draw_meter(f, player, parts.meter);
     draw_controls(f, player, parts.controls);
     if let Some(trim) = player.trim {
         let bar = Rect::new(parts.controls.x, parts.controls.bottom() + f.px(STACK_GAP), parts.controls.w, f.px(TRIM_BAR_H));
         draw_trim_bar(f, player, trim, bar);
-        let row = Rect::new(bar.x, bar.bottom() + f.px(TRIM_GAP), bar.w, f.px(TRIM_ROW_H));
+        let lanes_top = bar.bottom() + f.px(TRIM_GAP);
+        if let Some(map) = player.levels.clone().filter(|map| !map.tracks.is_empty()) {
+            let track = trim_track(f, bar);
+            let span = Rect::new(track.x, lanes_top, track.w, f.px(lanes_height(lane_count) - LANE_GAP));
+            let alpha = f.anim.toggle(AnimKey::Levels, true);
+            lanes::draw(f, span, &map, player.duration(), trim, player.position(), alpha);
+        }
+        let row_y = lanes_top + f.px(lanes_height(lane_count));
+        let row = Rect::new(bar.x, row_y, bar.w, f.px(TRIM_ROW_H));
         draw_trim_row(f, trim, row, busy);
     }
 }
@@ -271,8 +327,10 @@ fn draw_top(f: &mut Frame, player: &Player, r: Rect, today: Option<Today>) {
     let back_w = widgets::button_width(f, &back);
     let back_r = Rect::new(r.x - f.px(6.0), (r.center_y() - f.px(16.0)).round(), back_w, f.px(32.0));
     widgets::button(f, Id::Back, back_r, &back);
+    let share_label = player.upload.map_or_else(|| "Copy link".to_string(), transfer::button_label);
     let actions = [
         (Id::Trim, Button::new(if player.trim.is_some() { "Stop trimming" } else { "Trim" }, Kind::Ghost)),
+        (Id::ShareLink, Button::new(&share_label, Kind::Ghost).icon(Icon::External)),
         (Id::Reveal, Button::new("Show in folder", Kind::Ghost).icon(Icon::Folder)),
         (Id::CopyFile, Button::new("Copy file", Kind::Ghost).icon(Icon::Copy)),
         (Id::Delete, Button::new("Delete", Kind::Danger).icon(Icon::Trash)),
@@ -375,6 +433,38 @@ mod tests {
             duration_ms: 60_000,
         };
         Player::new(clip, Ok(Box::new(Stub { playing: false, position: 0.0, volume: 0.8 })))
+    }
+
+    #[test]
+    fn meter_sits_right_of_the_video_inside_the_page() {
+        let top = Rect::new(0.0, 0.0, 1000.0, 40.0);
+        let (video, meter) = fit(top, 60.0, 400.0, 30.0, 12.0);
+        assert_eq!(meter.x, video.right() + 12.0);
+        assert!(meter.right() <= top.right());
+        assert_eq!(meter.h, video.h);
+        assert_eq!(meter.y, video.y);
+        assert!((video.x - top.x - (top.right() - meter.right())).abs() <= 1.0);
+        let (narrow, narrow_meter) = fit(Rect::new(0.0, 0.0, 300.0, 40.0), 60.0, 900.0, 30.0, 12.0);
+        assert!(narrow_meter.right() <= 300.0);
+        assert_eq!(narrow.w, 258.0);
+    }
+
+    #[test]
+    fn the_meter_catches_a_peak_between_two_frames() {
+        let map = LevelMap {
+            slot_ms: 20,
+            tracks: vec![hindsight_core::library::TrackLevels { name: "Desktop Audio".into(), peaks: vec![[0, 0], [0, 0], [200, 200], [0, 0], [0, 0]] }],
+        };
+        assert_eq!(meter_level(&map, Some(0.033), 0.066), [200, 200]);
+        assert_eq!(meter_level(&map, None, 0.066), [0, 0]);
+        assert_eq!(meter_level(&map, Some(5.0), 0.066), [0, 0]);
+        assert_eq!(meter_level(&map, Some(0.0), 3.0), [0, 0]);
+    }
+
+    #[test]
+    fn a_new_player_has_no_levels_yet() {
+        let p = player();
+        assert!(p.levels.is_none());
     }
 
     #[test]

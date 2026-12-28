@@ -11,6 +11,9 @@ mod head;
 mod join;
 #[cfg(test)]
 mod join_e2e_tests;
+pub mod mixdown;
+#[cfg(test)]
+mod mixdown_tests;
 mod moov;
 pub mod plan;
 pub mod read;
@@ -26,6 +29,7 @@ mod trim_tests;
 pub mod writer;
 
 pub use error::Mp4Error;
+pub use mixdown::mix_clip;
 pub use plan::ClipPlan;
 pub use trim::{TrimRange, trim_clip, trimmed_path};
 pub use writer::{ClipStats, write_clip};

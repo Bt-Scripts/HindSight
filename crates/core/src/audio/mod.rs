@@ -1,4 +1,5 @@
 mod aac;
+mod aac_decode;
 mod adts;
 mod capture;
 mod clock;
@@ -15,6 +16,7 @@ mod stats;
 mod wasapi;
 
 pub use aac::{AacEncoder, DEFAULT_BITRATE_KBPS, Priming, SUPPORTED_BITRATES_KBPS};
+pub use aac_decode::AacDecoder;
 pub use adts::{AscInfo, asc_from_user_data};
 pub use capture::{AudioCapture, CaptureConfig};
 pub use clock::{

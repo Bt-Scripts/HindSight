@@ -1,4 +1,6 @@
 pub mod clips;
+pub mod lanes;
+pub mod meter;
 pub mod player;
 pub mod settings;
 mod settings_controls;

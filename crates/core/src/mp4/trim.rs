@@ -70,6 +70,7 @@ pub fn trim_plan(clip: &SourceClip, source: &Path, range: TrimRange) -> Result<C
         created_unix_secs: 0,
         audio_names: clip.audio_names.clone(),
         source_file: Some(source.to_path_buf()),
+        audio_file: None,
     })
 }
 
@@ -86,7 +87,7 @@ fn keep_video(samples: &[SampleEntry], range: TrimRange) -> Result<Vec<SampleEnt
     if kept.is_empty() { Err(Mp4Error::EmptySelection) } else { Ok(kept) }
 }
 
-fn contiguous_runs(video: &[SampleEntry], audio: &[Vec<SampleEntry>]) -> Vec<PlannedChunk> {
+pub(super) fn contiguous_runs(video: &[SampleEntry], audio: &[Vec<SampleEntry>]) -> Vec<PlannedChunk> {
     let mut all: Vec<SampleEntry> = video.iter().chain(audio.iter().flatten()).copied().collect();
     all.sort_by_key(|s| s.offset);
     let mut chunks: Vec<PlannedChunk> = Vec::new();
@@ -124,7 +125,7 @@ fn keep_created(path: &Path, created: SystemTime) -> Result<(), Mp4Error> {
     file.set_times(FileTimes::new().set_created(created)).map_err(Mp4Error::io(path))
 }
 
-fn unix_secs(time: Option<SystemTime>) -> u64 {
+pub(super) fn unix_secs(time: Option<SystemTime>) -> u64 {
     time.unwrap_or_else(SystemTime::now)
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())

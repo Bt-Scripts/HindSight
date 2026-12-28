@@ -16,7 +16,13 @@ impl App {
             window.bring_to_front();
             return;
         }
-        let library = match ClipLibrary::new(self.clips_dir(), &self.paths.thumbs_dir, self.hwnd, self.notifier.clone()) {
+        let library = match ClipLibrary::new(
+            self.clips_dir(),
+            &self.paths.thumbs_dir,
+            &self.paths.levels_dir,
+            std::sync::Arc::clone(&self.copies),
+            self.notifier.clone(),
+        ) {
             Ok(library) => Rc::new(library),
             Err(e) => {
                 tracing::error!("opening clip library: {e:#}");
@@ -36,6 +42,9 @@ impl App {
         };
         match MainWindow::open(params) {
             Ok(window) => {
+                for (clip, stage) in &self.uploads {
+                    window.share_stage(clip, *stage);
+                }
                 self.window = Some(window);
                 self.library = Some(library);
             }
@@ -94,6 +103,12 @@ impl App {
         }
     }
 
+    pub(super) fn levels_ready(&self) {
+        if let Some(window) = &self.window {
+            window.levels_updated();
+        }
+    }
+
     pub(super) fn thumbnails_ready(&self) {
         if let Some(window) = &self.window {
             window.thumbnails_updated();
@@ -110,6 +125,8 @@ impl App {
             UiCommand::OpenClipsFolder => self.open_clips(),
             UiCommand::OpenSettingsFile => log_failure("opening settings", shell::open_in_editor(&self.paths.config_file)),
             UiCommand::SettingsChanged(next) => self.apply_settings(*next),
+            UiCommand::ShareClip(path) => self.share_clip(path),
+            UiCommand::CopyClip(path) => self.copy_clip(path),
             UiCommand::Closed => self.window_closed(),
         }
     }
@@ -148,6 +165,9 @@ impl App {
         }
         if previous.general.clips_dir != self.config.general.clips_dir {
             self.clips_dir_changed();
+        }
+        if previous.share != self.config.share {
+            self.sharer.configure(self.config.share.clone());
         }
         self.apply_capture_change(capture_change(&previous, &self.config));
         if previous.audio.push_to_talk_code() != self.config.audio.push_to_talk_code()
@@ -189,6 +209,7 @@ impl App {
 
     fn clips_dir_changed(&mut self) {
         let dir = self.clips_dir();
+        self.sharer.set_clips_dir(dir.clone());
         if let Some(recorder) = &self.recorder {
             self.bridge.attach(recorder.handle(), dir.clone());
         }

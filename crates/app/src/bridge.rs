@@ -1,18 +1,31 @@
-use hindsight_core::control::{ControlHandler, ErrorCode, SaveFailure, SaveOutcome, StatusInfo};
+use hindsight_core::control::{
+    ControlHandler, ErrorCode, SaveFailure, SaveOutcome, StatusInfo, UploadOutcome,
+};
 use hindsight_core::recorder::{RecorderControl, RecorderHandle};
-use std::path::PathBuf;
-use std::sync::{PoisonError, RwLock};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, PoisonError, RwLock};
+
+use crate::share::{ShareError, ShareStage, Shared, Sharer};
+
+pub type UploadReport = Box<dyn Fn(Option<PathBuf>, Result<Shared, ShareError>) + Send + Sync>;
+pub type StageReport = Box<dyn Fn(&Path, ShareStage) + Send + Sync>;
 
 pub struct RecorderBridge {
     control: RwLock<Option<RecorderControl>>,
     buffer_seconds: u32,
+    sharer: Arc<Sharer>,
+    on_upload: UploadReport,
+    on_stage: StageReport,
 }
 
 impl RecorderBridge {
-    pub fn new(buffer_minutes: u32) -> Self {
+    pub fn new(buffer_minutes: u32, sharer: Arc<Sharer>, on_upload: UploadReport, on_stage: StageReport) -> Self {
         Self {
             control: RwLock::new(None),
             buffer_seconds: buffer_minutes * 60,
+            sharer,
+            on_upload,
+            on_stage,
         }
     }
 
@@ -51,5 +64,19 @@ impl ControlHandler for RecorderBridge {
                 message: "The recorder is still starting.".to_string(),
             }),
         }
+    }
+
+    fn upload_latest(&self) -> Result<UploadOutcome, SaveFailure> {
+        if self.sharer.is_busy() {
+            let busy = ShareError::new(ErrorCode::Busy, "Another clip is still uploading. Try again when it finishes.");
+            (self.on_upload)(None, Err(busy.clone()));
+            return Err(busy.into());
+        }
+        let clip = self.sharer.latest_clip();
+        let result = clip.clone().and_then(|path| self.sharer.share(&path, &|stage| (self.on_stage)(&path, stage)));
+        (self.on_upload)(clip.as_ref().ok().cloned(), result.clone());
+        let path = clip?;
+        let shared = result?;
+        Ok(UploadOutcome { path, url: shared.url, reused: shared.reused })
     }
 }

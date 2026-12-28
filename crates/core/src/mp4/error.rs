@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
+use crate::audio::AudioError;
 use crate::buffer::error::BufferError;
 use crate::buffer::index::{ChunkKey, TrackId};
 
@@ -10,6 +11,8 @@ use crate::buffer::index::{ChunkKey, TrackId};
 pub enum Mp4Error {
     #[error("buffer error: {0}")]
     Buffer(#[from] BufferError),
+    #[error("audio error: {0}")]
+    Audio(#[from] AudioError),
     #[error("i/o error on {}: {source}", path.display())]
     Io {
         path: PathBuf,

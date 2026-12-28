@@ -5,7 +5,7 @@ use super::error::Mp4Error;
 use super::join::join;
 use crate::buffer::error::BufferError;
 use crate::buffer::index::{AudioFormat, ChunkIndex, ChunkKey, SampleEntry, TrackId, VideoFormat};
-use crate::buffer::layout::read_index;
+use crate::buffer::layout::{ChunkFile, chunk_path, read_index};
 use crate::buffer::select::Selection;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,6 +45,7 @@ pub struct ClipPlan {
     pub created_unix_secs: u64,
     pub audio_names: Vec<String>,
     pub source_file: Option<PathBuf>,
+    pub audio_file: Option<PathBuf>,
 }
 
 impl ClipPlan {
@@ -74,7 +75,16 @@ impl ClipPlan {
             created_unix_secs: unix_now(),
             audio_names: Vec::new(),
             source_file: None,
+            audio_file: None,
         })
+    }
+
+    pub fn file_for(&self, key: ChunkKey, track: TrackId) -> PathBuf {
+        let audio_file = self.audio_file.as_ref().filter(|_| track != TrackId::Video);
+        match audio_file.or(self.source_file.as_ref()) {
+            Some(file) => file.clone(),
+            None => chunk_path(&self.dir, key, ChunkFile::for_track(track)),
+        }
     }
 
     pub fn duration_100ns(&self) -> i64 {

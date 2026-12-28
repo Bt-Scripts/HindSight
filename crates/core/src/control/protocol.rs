@@ -13,6 +13,9 @@ pub enum ErrorCode {
     NotRecording,
     DiskFull,
     Internal,
+    NotConfigured,
+    NoClips,
+    UploadFailed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,15 +31,20 @@ pub enum ClientMessage {
     Status {
         token: Option<String>,
     },
+    UploadLatest {
+        token: Option<String>,
+        id: String,
+    },
     Ping,
 }
 
 impl ClientMessage {
     pub fn token(&self) -> Option<&str> {
         match self {
-            Self::Hello { token } | Self::Status { token } | Self::SaveClip { token, .. } => {
-                token.as_deref()
-            }
+            Self::Hello { token }
+            | Self::Status { token }
+            | Self::SaveClip { token, .. }
+            | Self::UploadLatest { token, .. } => token.as_deref(),
             Self::Ping => None,
         }
     }
@@ -75,6 +83,16 @@ pub fn parse_client_message(text: &str) -> Result<ClientMessage, ParseError> {
         "hello" => Ok(ClientMessage::Hello { token: raw.token }),
         "status" => Ok(ClientMessage::Status { token: raw.token }),
         "ping" => Ok(ClientMessage::Ping),
+        "upload_latest" => {
+            let upload_id = raw
+                .id
+                .clone()
+                .ok_or_else(|| fail("upload_latest requires id"))?;
+            Ok(ClientMessage::UploadLatest {
+                token: raw.token,
+                id: upload_id,
+            })
+        }
         "save_clip" => {
             let clip_id = raw
                 .id
@@ -133,6 +151,23 @@ pub enum ServerMessage {
         paused: bool,
         buffer_seconds: u32,
     },
+    UploadStarted {
+        id: String,
+    },
+    UploadResult {
+        id: String,
+        ok: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reused: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<ErrorCode>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
     Pong,
     Error {
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -172,6 +207,30 @@ impl ServerMessage {
             path: None,
             seconds: None,
             truncated: None,
+            error: Some(code),
+            message: Some(message),
+        }
+    }
+
+    pub fn upload_success(id: &str, path: &Path, url: &str, reused: bool) -> Self {
+        Self::UploadResult {
+            id: id.to_owned(),
+            ok: true,
+            url: Some(url.to_owned()),
+            path: Some(path.to_string_lossy().into_owned()),
+            reused: Some(reused),
+            error: None,
+            message: None,
+        }
+    }
+
+    pub fn upload_failure(id: &str, code: ErrorCode, message: String) -> Self {
+        Self::UploadResult {
+            id: id.to_owned(),
+            ok: false,
+            url: None,
+            path: None,
+            reused: None,
             error: Some(code),
             message: Some(message),
         }
@@ -226,6 +285,52 @@ mod tests {
                 seconds: 30
             })
         );
+    }
+
+    #[test]
+    fn parses_upload_latest() {
+        let parsed = parse_client_message(r#"{"type":"upload_latest","id":"u1","token":"t"}"#);
+        assert_eq!(
+            parsed,
+            Ok(ClientMessage::UploadLatest {
+                token: Some("t".into()),
+                id: "u1".into()
+            })
+        );
+        let missing = parse_client_message(r#"{"type":"upload_latest","token":"t"}"#).unwrap_err();
+        assert_eq!(missing.message, "upload_latest requires id");
+        assert!(
+            ClientMessage::UploadLatest {
+                token: None,
+                id: "x".into()
+            }
+            .requires_token()
+        );
+    }
+
+    #[test]
+    fn serialises_upload_results() {
+        let ok = ServerMessage::upload_success("u", Path::new("C:\\x.mp4"), "https://cdn/u/x.mp4", true);
+        assert_eq!(
+            to_value(&ok),
+            json!({"type":"upload_result","id":"u","ok":true,"url":"https://cdn/u/x.mp4","path":"C:\\x.mp4","reused":true})
+        );
+        let failed = ServerMessage::upload_failure("u", ErrorCode::NoClips, "none".into());
+        assert_eq!(
+            to_value(&failed),
+            json!({"type":"upload_result","id":"u","ok":false,"error":"no_clips","message":"none"})
+        );
+        assert_eq!(
+            to_value(&ServerMessage::UploadStarted { id: "u".into() }),
+            json!({"type":"upload_started","id":"u"})
+        );
+    }
+
+    #[test]
+    fn upload_error_codes_use_snake_case() {
+        let codes = [ErrorCode::NotConfigured, ErrorCode::NoClips, ErrorCode::UploadFailed];
+        let names: Vec<Value> = codes.iter().map(|c| serde_json::to_value(c).expect("code")).collect();
+        assert_eq!(names, [json!("not_configured"), json!("no_clips"), json!("upload_failed")]);
     }
 
     #[test]

@@ -52,6 +52,7 @@ pub enum Id {
     Volume,
     Reveal,
     CopyFile,
+    ShareLink,
     Delete,
     Trim,
     TrimBar,

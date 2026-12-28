@@ -1,7 +1,9 @@
 use anyhow::{Context, Result};
 use hindsight_core::control::{self, ControlHandler, SaveFailure, SaveOutcome, ServerConfig, ServerHandle};
 use hindsight_core::encode::EncoderPreference;
+use hindsight_core::library::ShareCopies;
 use hindsight_core::recorder::{Recorder, RecorderConfig, RecorderError, RecorderState, RecorderStatus};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
@@ -12,13 +14,17 @@ use crate::config::{Config, EncoderChoice};
 use crate::gui::{MainWindow, UiCommand};
 use crate::notice::{self, Notice, SaveReason};
 use crate::paths::AppPaths;
+use crate::share::{ShareError, ShareStage, Shared, Sharer};
 use crate::ui::tray::{MenuEntry, Tray, TrayState};
 use crate::ui::{self, UiEvent, UiNotifier, theme};
 use crate::{autostart, hotkey, shell};
 
 mod autosave;
 mod saving;
+mod sharing;
 mod window_link;
+
+pub use sharing::ShareOrigin;
 
 const CMD_SAVE: u32 = 100;
 const CMD_OPEN_WINDOW: u32 = 101;
@@ -39,6 +45,20 @@ pub enum AppEvent {
     Window(UiCommand),
     ClipsChanged,
     ThumbnailsReady,
+    LevelsReady,
+    Shared {
+        clip: Option<PathBuf>,
+        origin: ShareOrigin,
+        result: Result<Shared, ShareError>,
+    },
+    ShareStage {
+        clip: PathBuf,
+        stage: ShareStage,
+    },
+    CopyReady {
+        clip: PathBuf,
+        result: Result<PathBuf, String>,
+    },
 }
 
 enum ClickAction {
@@ -53,6 +73,10 @@ pub struct App {
     hwnd: HWND,
     tray: Tray,
     bridge: Arc<RecorderBridge>,
+    sharer: Arc<Sharer>,
+    copies: Arc<ShareCopies>,
+    copying: Option<PathBuf>,
+    uploads: HashMap<PathBuf, ShareStage>,
     notifier: UiNotifier<AppEvent>,
     events: Receiver<AppEvent>,
     server: Option<ServerHandle>,
@@ -70,10 +94,31 @@ pub struct App {
 impl App {
     pub fn new(paths: AppPaths, config: Config, hwnd: HWND, warnings: &[String]) -> Result<Self> {
         let (sender, events) = mpsc::channel();
+        let notifier = UiNotifier::new(hwnd, sender);
+        let copies = Arc::new(ShareCopies::new(paths.share_dir.clone()));
+        sharing::prune_copies(&copies);
+        let sharer = Arc::new(Sharer::new(
+            config.share.clone(),
+            paths.clips_dir(&config.general.clips_dir),
+            paths.links_file.clone(),
+            Arc::clone(&copies),
+        ));
+        let report = notifier.clone();
+        let stages = notifier.clone();
+        let bridge = RecorderBridge::new(
+            config.buffer.minutes,
+            Arc::clone(&sharer),
+            Box::new(move |clip, result| report.send(AppEvent::Shared { clip, origin: ShareOrigin::StreamDeck, result })),
+            Box::new(move |clip, stage| stages.send(AppEvent::ShareStage { clip: clip.to_path_buf(), stage })),
+        );
         let mut app = Self {
             tray: Tray::new(hwnd)?,
-            bridge: Arc::new(RecorderBridge::new(config.buffer.minutes)),
-            notifier: UiNotifier::new(hwnd, sender),
+            bridge: Arc::new(bridge),
+            sharer,
+            copies,
+            copying: None,
+            uploads: HashMap::new(),
+            notifier,
             events,
             paths,
             config,
@@ -325,6 +370,10 @@ impl App {
                 AppEvent::Window(command) => self.handle_command(command),
                 AppEvent::ClipsChanged => self.clips_changed(),
                 AppEvent::ThumbnailsReady => self.thumbnails_ready(),
+                AppEvent::LevelsReady => self.levels_ready(),
+                AppEvent::Shared { clip, origin, result } => self.share_finished(clip, origin, result),
+                AppEvent::ShareStage { clip, stage } => self.share_stage(&clip, stage),
+                AppEvent::CopyReady { clip, result } => self.copy_ready(clip, result),
             }
         }
     }
