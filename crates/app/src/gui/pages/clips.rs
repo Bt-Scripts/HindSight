@@ -7,6 +7,7 @@ use crate::gui::tokens::{
     BLACK, BORDER, CARD_MIN_W, CONTROL_H, GAP, OVERLAY, PAGE_PAD_X, PAGE_PAD_Y, RADIUS_CARD, SURFACE, SURFACE_ACTIVE,
     SURFACE_HOVER, TEXT, TEXT_FAINT, TEXT_MUTED, WHITE,
 };
+use crate::gui::transfer::Transfers;
 use crate::gui::ui::{Frame, Id, ScrollId};
 use crate::gui::widgets::{self, Button, Kind};
 use crate::notice;
@@ -116,12 +117,14 @@ impl ClipsPage {
     }
 
     pub fn total_bytes(&self) -> u64 {
-        self.items.iter().map(|c| c.bytes).sum()
+        self.items.iter().filter(|c| !c.is_remote()).map(|c| c.bytes).sum()
     }
 }
 
 pub struct ClipsContext<'a> {
     pub backend: &'a dyn ClipsBackend,
+    pub transfers: &'a Transfers,
+    pub now: u64,
     pub today: Option<Today>,
     pub shortcut: &'a str,
     pub clip_seconds: u32,
@@ -216,7 +219,12 @@ fn draw_card(f: &mut Frame, index: usize, item: &ClipItem, r: Rect, thumb_h: f32
         f.c.fill_round(thumb.with_h(thumb.h + inner_radius), inner_radius, SURFACE_ACTIVE);
         f.c.pop_clip();
     }
-    draw_badge(f, thumb, item.duration_ms);
+    if item.duration_ms > 0 {
+        draw_badge(f, thumb, &format::clock(item.duration_ms / 1000), Corner::BottomRight);
+    }
+    if let Some(tag) = card_tag(item, ctx) {
+        draw_badge(f, thumb, &tag, Corner::TopLeft);
+    }
     if t > 0.0 {
         let size = f.px(44.0);
         f.c.circle(thumb.center_x(), thumb.center_y(), size / 2.0, OVERLAY.alpha(OVERLAY.a * t));
@@ -235,19 +243,33 @@ fn draw_card(f: &mut Frame, index: usize, item: &ClipItem, r: Rect, thumb_h: f32
     f.focus_ring(id, r, radius);
 }
 
-fn draw_badge(f: &mut Frame, thumb: Rect, duration_ms: u64) {
-    let label = format::clock(duration_ms / 1000);
-    let w = f.c.text_width(&label, TextStyle::Badge) + 2.0 * f.px(6.0);
+fn card_tag(item: &ClipItem, ctx: &ClipsContext) -> Option<String> {
+    let downloading = ctx.transfers.download_label(&item.path);
+    downloading.or_else(|| item.upload.map(|upload| format::upload_tag(upload, ctx.now)))
+}
+
+#[derive(Clone, Copy)]
+enum Corner {
+    TopLeft,
+    BottomRight,
+}
+
+fn draw_badge(f: &mut Frame, thumb: Rect, label: &str, corner: Corner) {
+    let w = f.c.text_width(label, TextStyle::Badge) + 2.0 * f.px(6.0);
     let h = f.px(20.0);
     let inset = f.px(8.0);
-    let badge = Rect::new(thumb.right() - inset - w, thumb.bottom() - inset - h, w, h);
+    let badge = match corner {
+        Corner::TopLeft => Rect::new(thumb.x + inset, thumb.y + inset, w, h),
+        Corner::BottomRight => Rect::new(thumb.right() - inset - w, thumb.bottom() - inset - h, w, h),
+    };
     f.c.fill_round(badge, f.px(4.0), OVERLAY);
-    f.c.text(&label, TextStyle::Badge, WHITE, badge, Align::Center);
+    f.c.text(label, TextStyle::Badge, WHITE, badge, Align::Center);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gui::model::Upload;
     use std::path::PathBuf;
     use std::time::{Duration, UNIX_EPOCH};
 
@@ -258,7 +280,18 @@ mod tests {
             created: UNIX_EPOCH + Duration::from_secs(n),
             bytes,
             duration_ms: duration,
+            upload: None,
         }
+    }
+
+    #[test]
+    fn clips_only_on_the_server_do_not_count_as_disk_space() {
+        let remote = ClipItem { upload: Some(Upload { expires_at: 9, local: false }), ..clip(1, 5, 300) };
+        let uploaded = ClipItem { upload: Some(Upload { expires_at: 9, local: true }), ..clip(2, 5, 200) };
+        let mut page = ClipsPage::new();
+        page.set_items(vec![remote, uploaded, clip(3, 5, 100)]);
+        assert_eq!(page.items.len(), 3);
+        assert_eq!(page.total_bytes(), 300);
     }
 
     #[test]

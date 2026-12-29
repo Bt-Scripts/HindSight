@@ -20,6 +20,7 @@ use crate::ui::{self, UiEvent, UiNotifier, theme};
 use crate::{autostart, hotkey, shell};
 
 mod autosave;
+mod fetching;
 mod saving;
 mod sharing;
 mod window_link;
@@ -59,6 +60,14 @@ pub enum AppEvent {
         clip: PathBuf,
         result: Result<PathBuf, String>,
     },
+    FetchProgress {
+        clip: PathBuf,
+        percent: u8,
+    },
+    Fetched {
+        clip: PathBuf,
+        result: Result<(), String>,
+    },
 }
 
 enum ClickAction {
@@ -77,6 +86,7 @@ pub struct App {
     copies: Arc<ShareCopies>,
     copying: Option<PathBuf>,
     uploads: HashMap<PathBuf, ShareStage>,
+    downloads: HashMap<PathBuf, u8>,
     notifier: UiNotifier<AppEvent>,
     events: Receiver<AppEvent>,
     server: Option<ServerHandle>,
@@ -97,6 +107,7 @@ impl App {
         let notifier = UiNotifier::new(hwnd, sender);
         let copies = Arc::new(ShareCopies::new(paths.share_dir.clone()));
         sharing::prune_copies(&copies);
+        fetching::clear_leftovers(paths.clips_dir(&config.general.clips_dir));
         let sharer = Arc::new(Sharer::new(
             config.share.clone(),
             paths.clips_dir(&config.general.clips_dir),
@@ -118,6 +129,7 @@ impl App {
             copies,
             copying: None,
             uploads: HashMap::new(),
+            downloads: HashMap::new(),
             notifier,
             events,
             paths,
@@ -374,6 +386,8 @@ impl App {
                 AppEvent::Shared { clip, origin, result } => self.share_finished(clip, origin, result),
                 AppEvent::ShareStage { clip, stage } => self.share_stage(&clip, stage),
                 AppEvent::CopyReady { clip, result } => self.copy_ready(clip, result),
+                AppEvent::FetchProgress { clip, percent } => self.fetch_progress(&clip, percent),
+                AppEvent::Fetched { clip, result } => self.fetch_finished(clip, result),
             }
         }
     }

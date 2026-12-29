@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use super::geom::Rect;
 use super::gfx::Icon;
-use super::model::{StatusModel, UiCommand};
+use super::model::{ClipItem, StatusModel, UiCommand};
 use super::overlay::{Dialog, DialogAction, Menu, MenuAction, MenuItem, Overlay};
 use super::pages::clips::SortMode;
 use super::pages::player::Player;
@@ -24,7 +24,7 @@ impl WindowState {
             Id::PauseResume => self.emit(UiCommand::TogglePause),
             Id::Sort => self.open_sort_menu(),
             Id::OpenFolder | Id::OpenClips => self.emit(UiCommand::OpenClipsFolder),
-            Id::Card(index) => self.open_player(index),
+            Id::Card(index) => self.open_card(index),
             Id::Back => self.close_player(),
             Id::PlayPause | Id::Video => self.video_clicked(),
             Id::Mute => {
@@ -153,13 +153,20 @@ impl WindowState {
 
     pub fn open_card_menu(&mut self, index: usize, x: f32, y: f32) {
         let item = |label: &str, icon: Icon, action: MenuAction| MenuItem { icon: Some(icon), ..MenuItem::new(label, action) };
-        let items = vec![
+        let is_remote = self.clips.items.get(index).is_some_and(ClipItem::is_remote);
+        let remote_items = || vec![
+            item("Download and play", Icon::Play, MenuAction::Play(index)),
+            item("Copy share link", Icon::External, MenuAction::Share(index)),
+            MenuItem { danger: true, separator_before: true, ..item("Remove from list", Icon::Trash, MenuAction::Delete(index)) },
+        ];
+        let local_items = || vec![
             item("Play", Icon::Play, MenuAction::Play(index)),
             item("Show in folder", Icon::Folder, MenuAction::Reveal(index)),
             item("Copy file", Icon::Copy, MenuAction::Copy(index)),
             item("Copy share link", Icon::External, MenuAction::Share(index)),
             MenuItem { danger: true, separator_before: true, ..item("Delete", Icon::Trash, MenuAction::Delete(index)) },
         ];
+        let items = if is_remote { remote_items() } else { local_items() };
         self.clips.active_card = Some(index);
         let width = self.px(200.0);
         self.open_menu(items, Rect::new(x, y, 0.0, 0.0), false, width, None);
@@ -195,7 +202,7 @@ impl WindowState {
                 let next = apply_encoder(&self.config, choice);
                 self.change_config(next, Some(Field::Encoder));
             }
-            MenuAction::Play(i) => self.open_player(i),
+            MenuAction::Play(i) => self.open_card(i),
             MenuAction::Reveal(i) => {
                 if let Some(path) = path_of(self, i) {
                     self.backend.reveal(&path);
@@ -221,12 +228,24 @@ impl WindowState {
 
     fn confirm_delete(&mut self, path: &Path) {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let upload = self.clips.items.iter().find(|c| c.path == path).and_then(|c| c.upload);
+        let is_remote = upload.is_some_and(|u| !u.local);
+        let body = match upload {
+            Some(_) if is_remote => "It stays on the server until its time runs out.",
+            Some(_) => "It moves to the Recycle Bin. The server copy stays listed.",
+            None => "It will be moved to the Recycle Bin.",
+        };
+        let (title, confirm, action) = if is_remote {
+            ("Remove this clip from the list?", "Remove", DialogAction::ForgetUpload(path.to_path_buf()))
+        } else {
+            ("Delete this clip?", "Delete", DialogAction::Delete(path.to_path_buf()))
+        };
         self.overlay = Some(Overlay::Dialog(Dialog {
-            title: "Delete this clip?".to_string(),
+            title: title.to_string(),
             emphasis: name,
-            body: "It will be moved to the Recycle Bin.".to_string(),
-            confirm: Some("Delete".to_string()),
-            action: DialogAction::Delete(path.to_path_buf()),
+            body: body.to_string(),
+            confirm: Some(confirm.to_string()),
+            action,
         }));
         self.input.focus = Some(Id::DialogCancel);
     }
@@ -338,6 +357,11 @@ impl WindowState {
         self.close_overlay();
         match dialog.action {
             DialogAction::Delete(path) => self.delete_clip(&path),
+            DialogAction::ForgetUpload(path) => {
+                self.backend.forget_upload(&path);
+                self.refresh_clips();
+                self.show_snack("Removed from the list");
+            }
             DialogAction::ReplaceWithTrim => self.start_trim(true),
             DialogAction::Dismiss => {}
         }
@@ -346,8 +370,8 @@ impl WindowState {
     fn delete_clip(&mut self, path: &Path) {
         match self.backend.delete(path) {
             Ok(()) => {
-                self.clips.items.retain(|c| c.path != path);
                 self.gfx.forget_thumbnail(path);
+                self.refresh_clips();
                 if self.player.as_ref().is_some_and(|p| p.clip.path == path) {
                     self.close_player();
                 }

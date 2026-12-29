@@ -2,6 +2,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
 use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 
+use super::model::Upload;
 use crate::notice;
 
 const EPOCH_DIFF_SECS: u64 = 11_644_473_600;
@@ -112,6 +113,24 @@ pub fn card_meta(created: SystemTime, bytes: u64, today: Option<Today>) -> Strin
     }
 }
 
+pub fn time_left(expires_at: u64, now: u64) -> String {
+    const HOUR: u64 = 3600;
+    const DAY: u64 = 24 * HOUR;
+    let left = expires_at.saturating_sub(now);
+    match (left / DAY, left / HOUR) {
+        (0, 0) => "under an hour left".to_string(),
+        (0, 1) => "1 hour left".to_string(),
+        (0, hours) => format!("{hours} hours left"),
+        (1, _) => "1 day left".to_string(),
+        (days, _) => format!("{days} days left"),
+    }
+}
+
+pub fn upload_tag(upload: Upload, now: u64) -> String {
+    let place = if upload.local { "Uploaded" } else { "On server" };
+    format!("{place} \u{00B7} {}", time_left(upload.expires_at, now))
+}
+
 pub fn total_size(bytes: u64) -> String {
     let b = bytes as f64;
     if b >= GB {
@@ -168,6 +187,17 @@ pub fn middle_ellipsis(text: &str, max_width: f32, mut measure: impl FnMut(&str)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upload_tags_say_where_the_clip_is_and_how_long_it_lasts() {
+        let now = 1_000_000;
+        let tag = |local, left| upload_tag(Upload { expires_at: now + left, local }, now);
+        assert_eq!(tag(true, 30 * 86_400), "Uploaded \u{00B7} 30 days left");
+        assert_eq!(tag(false, 86_400 + 5), "On server \u{00B7} 1 day left");
+        assert_eq!(tag(false, 5 * 3600), "On server \u{00B7} 5 hours left");
+        assert_eq!(tag(false, 3600), "On server \u{00B7} 1 hour left");
+        assert_eq!(tag(false, 60), "On server \u{00B7} under an hour left");
+    }
 
     fn stamp(year: u16, month: u16, day: u16) -> Stamp {
         Stamp { year, month, day, hour: 17, minute: 42, weekday: (day % 7) }

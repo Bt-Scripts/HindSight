@@ -154,6 +154,15 @@ impl MainWindow {
         self.update_later(move |s| s.copy_finished(&clip, result));
     }
 
+    pub fn fetch_progress(&self, clip: &Path, percent: u8) {
+        let clip = clip.to_path_buf();
+        self.update_later(move |s| s.fetch_progress(clip, percent));
+    }
+
+    pub fn fetch_finished(&self, clip: PathBuf, result: Result<(), String>) {
+        self.update_later(move |s| s.fetch_finished(&clip, result));
+    }
+
     fn update_later(&self, change: impl FnOnce(&mut WindowState) + 'static) {
         self.pending.borrow_mut().push(Box::new(change));
         self.update(|_| {});

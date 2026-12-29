@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use hindsight_core::library::{
-    ClipEntry, ClipWatcher, LevelCache, LevelMap, Player, ShareCopies, ThumbnailCache,
+    ClipEntry, ClipWatcher, LevelCache, LevelMap, Player, RemoteThumb, ShareCopies, ThumbnailCache,
     delete_to_recycle_bin, reveal_in_explorer, scan_clips,
 };
 use std::cell::RefCell;
@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::HWND;
 
 use crate::app::AppEvent;
-use crate::gui::{ClipItem, ClipsBackend, Thumb, VideoFactory, VideoSurface};
+use crate::gui::{ClipItem, ClipsBackend, Thumb, Upload, VideoFactory, VideoSurface};
+use crate::share::{RemoteClip, Sharer};
 use crate::ui::UiNotifier;
 
 pub struct ClipLibrary {
@@ -17,12 +18,20 @@ pub struct ClipLibrary {
     cache: ThumbnailCache,
     levels: LevelCache,
     copies: Arc<ShareCopies>,
+    sharer: Arc<Sharer>,
     watcher: RefCell<Option<ClipWatcher>>,
     notifier: UiNotifier<AppEvent>,
 }
 
 impl ClipLibrary {
-    pub fn new(dir: PathBuf, cache_dir: &Path, levels_dir: &Path, copies: Arc<ShareCopies>, notifier: UiNotifier<AppEvent>) -> Result<Self> {
+    pub fn new(
+        dir: PathBuf,
+        cache_dir: &Path,
+        levels_dir: &Path,
+        copies: Arc<ShareCopies>,
+        sharer: Arc<Sharer>,
+        notifier: UiNotifier<AppEvent>,
+    ) -> Result<Self> {
         std::fs::create_dir_all(cache_dir).with_context(|| format!("creating {}", cache_dir.display()))?;
         let cache = ThumbnailCache::new(cache_dir).context("starting the thumbnail cache")?;
         forward_thumbnails(&cache, notifier.clone());
@@ -33,6 +42,7 @@ impl ClipLibrary {
             cache,
             levels,
             copies,
+            sharer,
             watcher: RefCell::new(None),
             notifier,
         };
@@ -100,13 +110,25 @@ fn forward_levels(levels: &LevelCache, notifier: UiNotifier<AppEvent>) {
     }
 }
 
-fn to_item(entry: &ClipEntry) -> ClipItem {
+fn to_item(entry: &ClipEntry, expires_at: Option<u64>) -> ClipItem {
     ClipItem {
         path: entry.path.clone(),
         title: entry.title.clone(),
         created: entry.created,
         bytes: entry.bytes,
         duration_ms: entry.duration_ms,
+        upload: expires_at.map(|expires_at| Upload { expires_at, local: true }),
+    }
+}
+
+fn to_remote_item(clip: &RemoteClip) -> ClipItem {
+    ClipItem {
+        path: clip.path.clone(),
+        title: clip.title.clone(),
+        created: clip.created,
+        bytes: clip.bytes,
+        duration_ms: clip.duration_ms,
+        upload: Some(Upload { expires_at: clip.expires_at, local: false }),
     }
 }
 
@@ -115,9 +137,12 @@ impl ClipsBackend for ClipLibrary {
         let dir = self.dir.borrow().clone();
         match scan_clips(&dir) {
             Ok(entries) => {
-                self.cache.prune(&entries);
+                let catalog = self.sharer.catalog(&dir, &entries);
+                let thumbs: Vec<RemoteThumb> = catalog.remote.iter().map(|clip| clip.thumb.clone()).collect();
+                self.cache.prune(&entries, &thumbs);
                 self.levels.prune(&entries);
-                entries.iter().map(to_item).collect()
+                let local = entries.iter().map(|entry| to_item(entry, catalog.uploaded.get(&entry.path).copied()));
+                local.chain(catalog.remote.iter().map(to_remote_item)).collect()
             }
             Err(e) => {
                 tracing::warn!("scanning {}: {e}", dir.display());
@@ -140,6 +165,10 @@ impl ClipsBackend for ClipLibrary {
         delete_to_recycle_bin(path).with_context(|| format!("deleting {}", path.display()))?;
         self.cache.forget(path);
         Ok(())
+    }
+
+    fn forget_upload(&self, path: &Path) {
+        self.sharer.forget_upload(path);
     }
 
     fn reveal(&self, path: &Path) {

@@ -2,7 +2,7 @@ use std::ffi::c_void;
 
 use windows::Win32::Networking::WinHttp::{
     WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_OPTION_REDIRECT_POLICY,
-    WINHTTP_OPTION_REDIRECT_POLICY_NEVER, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle,
+    WINHTTP_OPTION_REDIRECT_POLICY_NEVER, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle,
     WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData,
     WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts, WinHttpWriteData,
 };
@@ -17,6 +17,10 @@ const SEND_MS: i32 = 300_000;
 const RECEIVE_MS: i32 = 300_000;
 const WRITE_BYTES: usize = 64 * 1024;
 const MAX_REPLY_BYTES: usize = 64 * 1024;
+const READ_BYTES: usize = 256 * 1024;
+const LENGTH_CHARS: usize = 32;
+
+pub type OnBytes<'a> = dyn FnMut(&[u8], u64, Option<u64>) -> Result<(), String> + 'a;
 
 struct Handle(*mut c_void);
 
@@ -61,12 +65,41 @@ impl WinHttp {
         Ok(Self { connection, _session: session, secure: endpoint.secure, path: HSTRING::from(endpoint.path.as_str()) })
     }
 
-    fn open_request(&self) -> Result<Handle, String> {
+    fn open_request(&self, verb: PCWSTR) -> Result<Handle, String> {
         let flags = if self.secure { WINHTTP_FLAG_SECURE } else { WINHTTP_OPEN_REQUEST_FLAGS(0) };
         let raw = unsafe {
-            WinHttpOpenRequest(self.connection.0, w!("POST"), &self.path, PCWSTR::null(), PCWSTR::null(), std::ptr::null(), flags)
+            WinHttpOpenRequest(self.connection.0, verb, &self.path, PCWSTR::null(), PCWSTR::null(), std::ptr::null(), flags)
         };
-        Handle::open(raw, "Opening the upload request failed")
+        Handle::open(raw, "Opening the web request failed")
+    }
+
+    pub fn get(&self, on_bytes: &mut OnBytes) -> Result<(), String> {
+        let request = self.open_request(w!("GET"))?;
+        unsafe { WinHttpSendRequest(request.0, None, None, 0, 0, 0) }
+            .and_then(|()| unsafe { WinHttpReceiveResponse(request.0, std::ptr::null_mut()) })
+            .map_err(|e| describe("The server did not answer", &e))?;
+        match status_code(&request)? {
+            200 => {}
+            404 | 410 => return Err("This clip is no longer on the server.".to_string()),
+            status => return Err(format!("The server answered {status}.")),
+        }
+        let total = content_length(&request);
+        let mut buffer = vec![0u8; READ_BYTES];
+        let mut received = 0u64;
+        loop {
+            let mut read = 0u32;
+            unsafe { WinHttpReadData(request.0, buffer.as_mut_ptr().cast(), READ_BYTES as u32, &mut read) }
+                .map_err(|e| describe("The download stopped", &e))?;
+            if read == 0 {
+                break;
+            }
+            received += u64::from(read);
+            on_bytes(&buffer[..read as usize], received, total)?;
+        }
+        match total {
+            Some(total) if total != received => Err("The download stopped before the end. Try again.".to_string()),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -75,7 +108,7 @@ impl Transport for WinHttp {
         let text = header_block(headers)?;
         let wide: Vec<u16> = text.encode_utf16().collect();
         let len = u32::try_from(body.len()).map_err(|_| "That piece of the clip is too big.".to_string())?;
-        let request = self.open_request()?;
+        let request = self.open_request(w!("POST"))?;
         unsafe { WinHttpSendRequest(request.0, Some(&wide), None, 0, len, 0) }
             .map_err(|e| describe("Sending the clip failed", &e))?;
         write_body(&request, body, sent)?;
@@ -130,6 +163,25 @@ fn status_code(request: &Handle) -> Result<u16, String> {
     }
     .map_err(|e| describe("Reading the server's answer failed", &e))?;
     u16::try_from(status).map_err(|_| "The server answered with a bad status.".to_string())
+}
+
+fn content_length(request: &Handle) -> Option<u64> {
+    let mut text = [0u16; LENGTH_CHARS];
+    let mut size = size_of_val(&text) as u32;
+    let mut index = 0u32;
+    unsafe {
+        WinHttpQueryHeaders(
+            request.0,
+            WINHTTP_QUERY_CONTENT_LENGTH,
+            PCWSTR::null(),
+            Some(text.as_mut_ptr().cast()),
+            &mut size,
+            &mut index,
+        )
+    }
+    .ok()?;
+    let chars = (size as usize / size_of::<u16>()).min(LENGTH_CHARS);
+    String::from_utf16_lossy(&text[..chars]).trim().parse().ok()
 }
 
 fn read_body(request: &Handle) -> Result<Vec<u8>, String> {

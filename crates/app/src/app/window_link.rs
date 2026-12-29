@@ -21,6 +21,7 @@ impl App {
             &self.paths.thumbs_dir,
             &self.paths.levels_dir,
             std::sync::Arc::clone(&self.copies),
+            std::sync::Arc::clone(&self.sharer),
             self.notifier.clone(),
         ) {
             Ok(library) => Rc::new(library),
@@ -44,6 +45,9 @@ impl App {
             Ok(window) => {
                 for (clip, stage) in &self.uploads {
                     window.share_stage(clip, *stage);
+                }
+                for (clip, percent) in &self.downloads {
+                    window.fetch_progress(clip, *percent);
                 }
                 self.window = Some(window);
                 self.library = Some(library);
@@ -127,6 +131,7 @@ impl App {
             UiCommand::SettingsChanged(next) => self.apply_settings(*next),
             UiCommand::ShareClip(path) => self.share_clip(path),
             UiCommand::CopyClip(path) => self.copy_clip(path),
+            UiCommand::FetchClip(path) => self.fetch_clip(path),
             UiCommand::Closed => self.window_closed(),
         }
     }

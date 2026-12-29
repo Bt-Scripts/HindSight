@@ -21,6 +21,7 @@ use super::transfer::Transfers;
 use super::trim_job::TrimJob;
 use super::ui::{Frame, Id, Input, Page};
 use crate::config::Config;
+use crate::share::now_secs;
 
 pub const ANIM_TIMER: usize = 1;
 pub const PLAYBACK_TIMER: usize = 2;
@@ -80,6 +81,7 @@ pub struct WindowState {
     pub swallow_char: bool,
     pub trim_job: Option<TrimJob>,
     pub transfers: Transfers,
+    pub play_when_fetched: Option<PathBuf>,
     timers: Timers,
 }
 
@@ -115,6 +117,7 @@ impl WindowState {
             swallow_char: false,
             trim_job: None,
             transfers: Transfers::default(),
+            play_when_fetched: None,
             timers: Timers::default(),
         })
     }
@@ -178,7 +181,7 @@ impl WindowState {
         let (width, height) = self.size;
         let source = source_model::current(&self.config.capture, &self.source_lists);
         let transfer = self.transfers.label();
-        let Self { hwnd, gfx, anim, input, page, clips, player, settings, overlay, snack, status, config, backend, .. } = self;
+        let Self { hwnd, gfx, anim, input, page, clips, player, settings, overlay, snack, status, config, backend, transfers, .. } = self;
         let rendered = gfx.render(*hwnd, width, height, BG, |c| {
             let mut f = Frame { c, input, anim };
             sidebar::draw(&mut f, sidebar_rect, *page, status);
@@ -187,6 +190,8 @@ impl WindowState {
                 (Page::Clips, None) => {
                     let ctx = ClipsContext {
                         backend: backend.as_ref(),
+                        transfers,
+                        now: now_secs(),
                         today,
                         shortcut: &config.hotkey.keys,
                         clip_seconds: config.hotkey.seconds,

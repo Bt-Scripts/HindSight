@@ -6,6 +6,12 @@ use windows::Win32::Foundation::HWND;
 
 use crate::config::Config;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Upload {
+    pub expires_at: u64,
+    pub local: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClipItem {
     pub path: PathBuf,
@@ -13,6 +19,13 @@ pub struct ClipItem {
     pub created: SystemTime,
     pub bytes: u64,
     pub duration_ms: u64,
+    pub upload: Option<Upload>,
+}
+
+impl ClipItem {
+    pub fn is_remote(&self) -> bool {
+        self.upload.is_some_and(|upload| !upload.local)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,6 +39,7 @@ pub trait ClipsBackend {
     fn list(&self) -> Vec<ClipItem>;
     fn thumbnail(&self, path: &Path) -> Option<Thumb>;
     fn delete(&self, path: &Path) -> anyhow::Result<()>;
+    fn forget_upload(&self, _path: &Path) {}
     fn reveal(&self, path: &Path);
     fn levels(&self, path: &Path) -> Option<Arc<LevelMap>>;
     fn release(&self, _path: &Path) {}
@@ -116,6 +130,7 @@ pub enum UiCommand {
     SettingsChanged(Box<Config>),
     ShareClip(PathBuf),
     CopyClip(PathBuf),
+    FetchClip(PathBuf),
     Closed,
 }
 

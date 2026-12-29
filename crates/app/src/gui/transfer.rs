@@ -8,6 +8,7 @@ use crate::share::ShareStage;
 #[derive(Debug, Default)]
 pub struct Transfers {
     uploads: HashMap<PathBuf, ShareStage>,
+    downloads: HashMap<PathBuf, u8>,
     copying: Option<PathBuf>,
 }
 
@@ -18,8 +19,29 @@ impl Transfers {
             Some(ShareStage::Sending(percent)) => Some(format!("Uploading {percent}%")),
             Some(ShareStage::Finishing) => Some("Uploaded 100% \u{00B7} waiting for the link\u{2026}".to_string()),
             Some(ShareStage::Preparing) => Some("Preparing the upload\u{2026}".to_string()),
-            None => self.copying.as_ref().map(|_| "Copying\u{2026}".to_string()),
+            None => self.quiet_label(),
         }
+    }
+
+    fn quiet_label(&self) -> Option<String> {
+        let download = self.downloads.values().max().map(|percent| format!("Downloading {percent}%"));
+        download.or_else(|| self.copying.as_ref().map(|_| "Copying\u{2026}".to_string()))
+    }
+
+    pub fn is_downloading(&self, clip: &Path) -> bool {
+        self.downloads.contains_key(clip)
+    }
+
+    pub fn download_label(&self, clip: &Path) -> Option<String> {
+        self.downloads.get(clip).map(|percent| format!("Downloading {percent}%"))
+    }
+
+    pub fn downloading(&mut self, clip: PathBuf, percent: u8) {
+        self.downloads.insert(clip, percent);
+    }
+
+    pub fn downloaded(&mut self, clip: &Path) {
+        self.downloads.remove(clip);
     }
 }
 
@@ -100,7 +122,7 @@ mod tests {
 
     fn uploads(stages: &[ShareStage]) -> Transfers {
         let uploads = stages.iter().enumerate().map(|(n, stage)| (PathBuf::from(format!("{n}.mp4")), *stage)).collect();
-        Transfers { uploads, copying: None }
+        Transfers { uploads, ..Transfers::default() }
     }
 
     #[test]
@@ -118,5 +140,18 @@ mod tests {
         assert_eq!(both.label().as_deref(), Some("Uploading 7%"));
         let copy = Transfers { copying: Some("c.mp4".into()), ..Transfers::default() };
         assert_eq!(copy.label().as_deref(), Some("Copying\u{2026}"));
+    }
+
+    #[test]
+    fn a_download_is_labelled_until_it_ends() {
+        let clip = Path::new("d.mp4");
+        let mut transfers = Transfers { copying: Some("c.mp4".into()), ..Transfers::default() };
+        transfers.downloading(clip.to_path_buf(), 43);
+        assert!(transfers.is_downloading(clip));
+        assert_eq!(transfers.label().as_deref(), Some("Downloading 43%"));
+        assert_eq!(transfers.download_label(clip).as_deref(), Some("Downloading 43%"));
+        assert_eq!(transfers.download_label(Path::new("other.mp4")), None);
+        transfers.downloaded(clip);
+        assert_eq!(transfers.label().as_deref(), Some("Copying\u{2026}"));
     }
 }

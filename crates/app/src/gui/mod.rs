@@ -2,6 +2,7 @@ mod actions;
 mod anim;
 #[cfg(test)]
 mod fake_sources;
+mod fetching;
 mod folder;
 mod format;
 mod geom;
@@ -27,7 +28,7 @@ mod window;
 
 pub use model::{
     AppChoice, ClipItem, ClipsBackend, LinkState, RecorderState, ScreenChoice, ShareOutcome, SourcesBackend, StatusModel, Thumb,
-    UiCommand, VideoFactory, VideoSurface,
+    UiCommand, Upload, VideoFactory, VideoSurface,
 };
 pub use state::WindowParams;
 pub use window::MainWindow;

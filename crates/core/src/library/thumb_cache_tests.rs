@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::scan::clip_entry;
-use super::thumb_cache::{ThumbnailCache, ThumbnailReady};
+use super::thumb_cache::{RemoteThumb, ThumbnailCache, ThumbnailReady};
 use super::thumb_key::{cache_path, key_for_file, temp_path};
 use super::thumb_queue::Thumbnail;
 use super::wic::{imaging_factory, save_jpeg};
@@ -99,9 +99,67 @@ fn prune_removes_jpegs_of_deleted_clips_in_the_background() {
     let gone_jpeg = cache_path(&cache_dir, key_for_file(&gone).unwrap());
     fs::remove_file(&gone).unwrap();
     let cache = ThumbnailCache::new(&cache_dir).unwrap();
-    cache.prune(&[clip_entry(&kept).unwrap()]);
+    cache.prune(&[clip_entry(&kept).unwrap()], &[]);
     assert!(wait_until(|| !gone_jpeg.exists()));
     assert!(kept_jpeg.exists());
+}
+
+#[test]
+fn a_clip_only_on_the_server_keeps_the_thumbnail_it_had_on_disk() {
+    let dir = TempDir::new();
+    let cache_dir = dir.path().join("cache");
+    fs::create_dir_all(&cache_dir).unwrap();
+    let clip = dir.path().join("clip.mp4");
+    fs::write(&clip, b"clip").unwrap();
+    seed_cache(&cache_dir, &clip, &solid(8, 8, [1, 2, 3]));
+    let key = key_for_file(&clip).unwrap();
+    fs::remove_file(&clip).unwrap();
+    let cache = ThumbnailCache::new(&cache_dir).unwrap();
+    let url = "http://127.0.0.1:9/never-asked.mp4".to_string();
+    cache.prune(&[], &[RemoteThumb { path: clip.clone(), key, url }]);
+    assert!(cache.get(&clip).is_none());
+    assert_eq!(cache.events().recv_timeout(WAIT), Ok(ThumbnailReady(clip.clone())));
+    assert_eq!(cache.get(&clip).unwrap().width, 8);
+    assert!(cache_path(&cache_dir, key).exists());
+}
+
+#[test]
+fn a_downloaded_clip_gets_another_try_after_its_server_thumbnail_failed() {
+    let dir = TempDir::new();
+    let cache_dir = dir.path().join("cache");
+    let clip = dir.path().join("clip.mp4");
+    let cache = ThumbnailCache::new(&cache_dir).unwrap();
+    let url = dir.path().join("missing.mp4").to_string_lossy().into_owned();
+    cache.prune(&[], &[RemoteThumb { path: clip.clone(), key: 1, url }]);
+    assert!(cache.get(&clip).is_none());
+    assert!(cache.events().recv_timeout(Duration::from_millis(1500)).is_err());
+    fs::write(&clip, b"clip").unwrap();
+    seed_cache(&cache_dir, &clip, &solid(8, 8, [1, 2, 3]));
+    cache.prune(&[clip_entry(&clip).unwrap()], &[]);
+    assert!(cache.get(&clip).is_none());
+    assert_eq!(cache.events().recv_timeout(WAIT), Ok(ThumbnailReady(clip)));
+}
+
+#[test]
+fn a_stuck_server_blocks_neither_local_thumbnails_nor_closing() {
+    let dir = TempDir::new();
+    let cache_dir = dir.path().join("cache");
+    fs::create_dir_all(&cache_dir).unwrap();
+    let local = dir.path().join("local.mp4");
+    fs::write(&local, b"local").unwrap();
+    seed_cache(&cache_dir, &local, &solid(8, 8, [1, 2, 3]));
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/u/a.mp4", silent.local_addr().unwrap());
+    let remote = dir.path().join("remote.mp4");
+    let cache = ThumbnailCache::new(&cache_dir).unwrap();
+    cache.prune(&[clip_entry(&local).unwrap()], &[RemoteThumb { path: remote.clone(), key: 1, url }]);
+    assert!(cache.get(&remote).is_none());
+    let _connection = silent.accept().unwrap();
+    assert!(cache.get(&local).is_none());
+    assert_eq!(cache.events().recv_timeout(WAIT), Ok(ThumbnailReady(local)));
+    let closing = Instant::now();
+    drop(cache);
+    assert!(closing.elapsed() < Duration::from_secs(2));
 }
 
 #[test]

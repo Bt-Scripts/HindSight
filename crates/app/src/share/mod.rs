@@ -1,4 +1,6 @@
+mod catalog;
 mod endpoint;
+mod fetch;
 mod store;
 mod upload;
 mod winhttp;
@@ -8,12 +10,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, TryLockError};
 
 use hindsight_core::control::{ErrorCode, SaveFailure};
-use hindsight_core::library::{ShareCopies, scan_clips};
+use hindsight_core::library::{ShareCopies, clip_entry, scan_clips};
 
 use crate::config::Share;
 use endpoint::Endpoint;
 use store::{Fingerprint, Link, LinkStore};
 
+pub use catalog::RemoteClip;
+pub use fetch::clear_leftovers;
 pub use store::now_secs;
 use upload::Transport;
 
@@ -126,6 +130,11 @@ impl Sharer {
     }
 
     pub fn share(&self, clip: &Path, on_stage: &dyn Fn(ShareStage)) -> Result<Shared, ShareError> {
+        if !clip.exists()
+            && let Some(link) = self.on_server(clip)
+        {
+            return Ok(Shared { url: link.url, expires_at: link.expires_at, reused: true, dm_error: None });
+        }
         let settings = self.settings.read().unwrap_or_else(PoisonError::into_inner).clone();
         if !settings.is_set() {
             return Err(ShareError::new(ErrorCode::NotConfigured, NOT_SET));
@@ -167,7 +176,8 @@ impl Sharer {
 
     fn remember(&self, clip: &Path, link: Link) {
         let mut store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
-        let next = store.with(clip, link, now_secs());
+        let added = store.with(clip, link, now_secs());
+        let next = clip_entry(clip).map_or_else(|_| added.clone(), |entry| catalog::describe(&added, &[entry]));
         if let Err(e) = next.save(&self.store_path) {
             tracing::warn!("saving uploaded links: {e:#}");
         }
@@ -227,6 +237,9 @@ mod tests {
         let second = sharer.share(&clip, &|_| {}).expect("second share");
         assert!(second.reused);
         assert_eq!(connects.load(Ordering::SeqCst), 1);
+        let saved = LinkStore::load(&dir.join("links.json"));
+        let details = saved.on_server(&clip, 0).and_then(|(_, link)| link.details.clone()).expect("details saved with the upload");
+        assert_eq!(details.name, "clip.mp4");
 
         let reopened = Sharer::with_connect(settings(), dir.clone(), dir.join("links.json"), copies(&dir), Box::new(|_| Err("offline".into())));
         assert!(reopened.share(&clip, &|_| {}).expect("remembered across restarts").reused);

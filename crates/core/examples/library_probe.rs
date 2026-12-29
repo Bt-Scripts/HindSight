@@ -105,7 +105,7 @@ fn make_thumbnails(clips: &[ClipEntry], out: &Path) -> Fallible<()> {
             Err(_) => break,
         }
     }
-    cache.prune(clips);
+    cache.prune(clips, &[]);
     for clip in clips {
         if let Some(thumb) = cache.get(&clip.path) {
             let bmp = out.join(format!("{}.bmp", clip.title));

@@ -1,25 +1,41 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage};
 
 use super::fake_sources::FakeSources;
-use super::model::{ClipItem, ClipsBackend, LinkState, RecorderState, StatusModel, Thumb, VideoFactory, VideoSurface};
+use super::model::{ClipItem, ClipsBackend, LinkState, RecorderState, StatusModel, Thumb, Upload, VideoFactory, VideoSurface};
 use super::state::WindowParams;
 use super::ui::Page;
 use super::window::MainWindow;
 use crate::config::{Capture, Config};
-use crate::share::ShareStage;
+use crate::share::{ShareStage, now_secs};
 
 const PREVIEW_SECONDS: u64 = 240;
 
 struct NoClips;
 
+fn preview_clips() -> Vec<ClipItem> {
+    let now = SystemTime::now();
+    let uploads = [None, Some((true, 30 * 86_400)), Some((false, 12 * 86_400)), Some((false, 9 * 3600)), Some((false, 86_400))];
+    (0u64..)
+        .zip(uploads)
+        .map(|(n, upload)| ClipItem {
+            path: PathBuf::from(format!("{n}.mp4")),
+            title: format!("Hindsight 2026-12-{} 20-58-24 (5m)", 28 - n),
+            created: now - Duration::from_secs(n * 86_400),
+            bytes: 80_000_000 * (n + 1),
+            duration_ms: if n == 3 { 0 } else { 61_000 * (n + 1) },
+            upload: upload.map(|(local, left)| Upload { expires_at: now_secs() + left + 60, local }),
+        })
+        .collect()
+}
+
 impl ClipsBackend for NoClips {
     fn list(&self) -> Vec<ClipItem> {
-        Vec::new()
+        if env("HINDSIGHT_PREVIEW_CLIPS") == "1" { preview_clips() } else { Vec::new() }
     }
 
     fn thumbnail(&self, _: &Path) -> Option<Thumb> {
@@ -97,6 +113,9 @@ fn preview_window() {
     }
     if let Ok(percent) = env("HINDSIGHT_PREVIEW_UPLOAD").parse() {
         window.share_stage(Path::new("clip.mp4"), ShareStage::Sending(percent));
+    }
+    if let Ok(percent) = env("HINDSIGHT_PREVIEW_DOWNLOAD").parse() {
+        window.fetch_progress(Path::new("4.mp4"), percent);
     }
     eprintln!("preview pid {}", std::process::id());
     let deadline = Instant::now() + Duration::from_secs(PREVIEW_SECONDS);

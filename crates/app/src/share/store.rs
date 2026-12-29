@@ -1,9 +1,11 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use super::catalog::lower_name;
 
 pub const EXPIRY_MARGIN_SECS: u64 = 60 * 60;
 
@@ -21,6 +23,14 @@ impl Fingerprint {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Details {
+    pub name: String,
+    pub created: u64,
+    pub duration_ms: u64,
+    pub thumb: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Link {
     pub url: String,
     pub expires_at: u64,
@@ -28,15 +38,23 @@ pub struct Link {
     pub modified: u64,
     #[serde(default)]
     pub mixed: bool,
+    #[serde(default)]
+    pub hidden: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<Details>,
 }
 
 impl Link {
     pub fn new(url: String, expires_at: u64, print: Fingerprint) -> Self {
-        Self { url, expires_at, bytes: print.bytes, modified: print.modified, mixed: true }
+        Self { url, expires_at, bytes: print.bytes, modified: print.modified, mixed: true, hidden: false, details: None }
+    }
+
+    fn is_for(&self, print: Fingerprint) -> bool {
+        self.bytes == print.bytes && self.modified == print.modified
     }
 
     fn usable(&self, print: Fingerprint, now: u64) -> bool {
-        self.mixed && self.bytes == print.bytes && self.modified == print.modified && self.expires_at > now + EXPIRY_MARGIN_SECS
+        self.mixed && self.is_for(print) && self.expires_at > now + EXPIRY_MARGIN_SECS
     }
 }
 
@@ -77,6 +95,48 @@ impl LinkStore {
             self.links.iter().filter(|(_, l)| l.expires_at > now).map(|(k, l)| (k.clone(), l.clone())).collect();
         links.insert(key(clip), link);
         Self { links }
+    }
+
+    pub fn matching(&self, clip: &Path, print: Fingerprint) -> Option<&Link> {
+        self.named(clip).filter(|(_, link)| link.is_for(print)).max_by_key(|(k, link)| (*k == key(clip), link.expires_at)).map(|(_, link)| link)
+    }
+
+    pub fn names(&self) -> BTreeSet<String> {
+        self.links.keys().filter_map(|key| lower_name(Path::new(key))).collect()
+    }
+
+    pub fn on_server(&self, clip: &Path, now: u64) -> Option<(&str, &Link)> {
+        self.named(clip)
+            .filter(|(_, link)| !link.hidden && link.expires_at > now)
+            .max_by_key(|(k, link)| (*k == key(clip), link.expires_at))
+    }
+
+    fn named<'a>(&'a self, clip: &Path) -> impl Iterator<Item = (&'a str, &'a Link)> {
+        let name = lower_name(clip);
+        self.links.iter().filter(move |(key, _)| lower_name(Path::new(key)) == name).map(|(key, link)| (key.as_str(), link))
+    }
+
+    pub fn described(&self, clip: &Path, print: Fingerprint, details: &Details) -> Self {
+        let name = lower_name(clip);
+        self.changed(|key, link| match lower_name(Path::new(key)) == name && link.is_for(print) {
+            true => Link { hidden: false, details: Some(details.clone()), ..link.clone() },
+            false => link.clone(),
+        })
+    }
+
+    pub fn hidden(&self, clip: &Path) -> Self {
+        let name = lower_name(clip);
+        self.changed(|key, link| Link { hidden: link.hidden || lower_name(Path::new(key)) == name, ..link.clone() })
+    }
+
+    pub fn moved(&self, clip: &Path, link: Link, now: u64) -> Self {
+        let old = self.on_server(clip, now).map(|(key, _)| key);
+        let kept = self.links.iter().filter(|(k, _)| Some(k.as_str()) != old).map(|(k, l)| (k.clone(), l.clone()));
+        Self { links: kept.chain(std::iter::once((key(clip), link))).collect() }
+    }
+
+    fn changed(&self, change: impl Fn(&str, &Link) -> Link) -> Self {
+        Self { links: self.links.iter().map(|(key, link)| (key.clone(), change(key, link))).collect() }
     }
 
     #[cfg(test)]
@@ -147,6 +207,35 @@ mod tests {
         let next = old.with(&clip(), link(later + DAY), later);
         assert_eq!(next.len(), 1);
         assert_eq!(old.len(), 1);
+    }
+
+    #[test]
+    fn the_same_name_in_two_folders_resolves_to_one_link_and_is_hidden_as_one() {
+        let new_home = Path::new(r"D:\New").join(clip().file_name().unwrap());
+        let newer = Link { url: "https://cdn.example.test/u/b.mp4".into(), ..link(NOW + 2 * DAY) };
+        let store = LinkStore::default().with(&clip(), link(NOW + 9 * DAY), NOW).with(&new_home, newer, NOW);
+        assert_eq!(store.on_server(&new_home, NOW).map(|(_, l)| l.url.as_str()), Some("https://cdn.example.test/u/b.mp4"));
+        assert_eq!(store.on_server(&new_home, NOW + 3 * DAY).map(|(_, l)| l.url.as_str()), Some("https://cdn.example.test/u/a.mp4"));
+        assert!(store.hidden(&new_home).on_server(&new_home, NOW).is_none());
+        assert!(store.hidden(&new_home).on_server(&clip(), NOW).is_none());
+    }
+
+    #[test]
+    fn a_clip_moved_to_another_folder_still_counts_as_uploaded() {
+        let store = LinkStore::default().with(&clip(), link(NOW + DAY), NOW);
+        let new_home = Path::new(r"D:\New").join(clip().file_name().unwrap());
+        assert!(store.matching(&new_home, PRINT).is_some());
+        assert!(store.matching(&new_home, Fingerprint { bytes: 1, ..PRINT }).is_none());
+    }
+
+    #[test]
+    fn a_moved_link_replaces_the_one_from_the_old_folder() {
+        let store = LinkStore::default().with(&clip(), link(NOW + DAY), NOW);
+        let new_home = Path::new(r"D:\New").join(clip().file_name().unwrap());
+        let moved = store.moved(&new_home, Link { bytes: 5, ..link(NOW + DAY) }, NOW);
+        assert_eq!(moved.len(), 1);
+        assert_eq!(moved.matching(&new_home, Fingerprint { bytes: 5, ..PRINT }).map(|l| l.bytes), Some(5));
+        assert!(moved.matching(&clip(), PRINT).is_none());
     }
 
     #[test]

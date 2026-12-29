@@ -431,6 +431,7 @@ mod tests {
             created: UNIX_EPOCH,
             bytes: 1,
             duration_ms: 60_000,
+            upload: None,
         };
         Player::new(clip, Ok(Box::new(Stub { playing: false, position: 0.0, volume: 0.8 })))
     }

@@ -131,6 +131,7 @@ impl App {
         if let Some(window) = &self.window {
             window.share_finished(clip.as_deref(), ShareOutcome::Done(snack.to_string()), in_window);
         }
+        self.clips_changed();
         if !in_window || shared.dm_error.is_some() {
             self.notify(shown, ClickAction::None);
         }

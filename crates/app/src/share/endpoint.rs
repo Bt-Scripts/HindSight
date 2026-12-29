@@ -9,6 +9,19 @@ pub struct Endpoint {
 }
 
 pub fn parse(server: &str) -> Result<Endpoint, String> {
+    let base = parse_address(server)?;
+    let path = format!("{}{CHUNK_PATH}", base.path.trim_end_matches('/'));
+    Ok(Endpoint { path, ..base })
+}
+
+pub fn parse_link(url: &str) -> Result<Endpoint, String> {
+    parse_address(url)
+        .ok()
+        .filter(|address| address.path.len() > 1)
+        .ok_or_else(|| "The saved link for this clip is not a safe web address.".to_string())
+}
+
+fn parse_address(server: &str) -> Result<Endpoint, String> {
     let trimmed = server.trim();
     let (secure, rest) = if let Some(rest) = strip_prefix_ignore_case(trimmed, "https://") {
         (true, rest)
@@ -28,8 +41,7 @@ pub fn parse(server: &str) -> Result<Endpoint, String> {
     if !secure && !is_loopback(&host) {
         return Err("share.server must use https:// so the key is never sent in the clear".to_string());
     }
-    let path = format!("{}{CHUNK_PATH}", base_path.trim_end_matches('/'));
-    Ok(Endpoint { secure, host, port, path })
+    Ok(Endpoint { secure, host, port, path: base_path.to_string() })
 }
 
 fn strip_prefix_ignore_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
@@ -83,6 +95,15 @@ mod tests {
         assert_eq!(local.port, 3000);
         assert!(parse("http://localhost").is_err());
         assert!(parse("http://portal.example.test").unwrap_err().contains("https://"));
+    }
+
+    #[test]
+    fn a_clip_link_keeps_its_own_path_and_must_be_safe() {
+        let link = parse_link("https://cdn.example.test/u/AbC.mp4").unwrap();
+        assert_eq!((link.host.as_str(), link.path.as_str()), ("cdn.example.test", "/u/AbC.mp4"));
+        for bad in ["https://cdn.example.test", "https://cdn.example.test/", "http://cdn.example.test/u/a.mp4", "file:///C:/a.mp4"] {
+            assert!(parse_link(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
