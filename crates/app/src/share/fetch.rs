@@ -10,6 +10,7 @@ use super::winhttp::WinHttp;
 use super::{Sharer, endpoint};
 
 const PART_SUFFIX: &str = ".hindsight-download";
+const SPARE_BYTES: u64 = 64 * 1024 * 1024;
 const GONE: &str = "This clip is no longer on the server.";
 
 impl Sharer {
@@ -23,7 +24,7 @@ impl Sharer {
         if let Some(dir) = clip.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("The clips folder could not be created: {e}"))?;
         }
-        let saved = download(&address, &part, on_percent).and_then(|()| put_in_place(&part, clip, &link));
+        let saved = download(&address, &part, size_limit(link.bytes), on_percent).and_then(|()| put_in_place(&part, clip, &link));
         if saved.is_err() {
             discard(&part);
         }
@@ -66,11 +67,15 @@ fn part_path(clip: &Path) -> Result<PathBuf, String> {
     Ok(clip.with_file_name(format!("{}{PART_SUFFIX}", name.to_string_lossy())))
 }
 
-fn download(address: &endpoint::Endpoint, part: &Path, on_percent: &dyn Fn(u8)) -> Result<(), String> {
+fn size_limit(recorded: u64) -> u64 {
+    recorded.saturating_add(recorded / 4).saturating_add(SPARE_BYTES)
+}
+
+fn download(address: &endpoint::Endpoint, part: &Path, limit: u64, on_percent: &dyn Fn(u8)) -> Result<(), String> {
     let client = WinHttp::new(address)?;
     let mut file = File::create(part).map_err(write_failed)?;
     let mut shown = None;
-    client.get(&mut |bytes, received, total| {
+    client.get(limit, &mut |bytes, received, total| {
         file.write_all(bytes).map_err(write_failed)?;
         let percent = total.filter(|t| *t > 0).map(|t| (u128::from(received) * 100 / u128::from(t)).min(100) as u8);
         if percent.is_some() && percent != shown {
@@ -205,6 +210,7 @@ mod tests {
             ("302 Found", 0, Vec::new(), "answered 302"),
             ("200 OK", 15, b"<html>no</html>".to_vec(), "not a clip"),
             ("200 OK", 400_000, clip_bytes(), "download"),
+            ("200 OK", 100_000_000, clip_bytes(), "far more"),
         ];
         for (at, (status, length, body, expected)) in cases.into_iter().enumerate() {
             let dir = temp_dir(&format!("fail-{at}"));
@@ -214,6 +220,21 @@ mod tests {
             assert_eq!(files(&dir), ["links.json"], "{status}");
             server.join().unwrap();
         }
+    }
+
+    #[test]
+    fn a_download_is_cut_off_at_its_limit_even_without_a_stated_size() {
+        let dir = temp_dir("endless");
+        let (url, server) = serve("200 OK\r\nTransfer-Encoding: chunked", 0, {
+            let mut body = format!("{:x}\r\n", clip_bytes().len()).into_bytes();
+            body.extend(clip_bytes());
+            body.extend(b"\r\n0\r\n\r\n");
+            body
+        });
+        let address = endpoint::parse_link(&url).unwrap();
+        let err = download(&address, &dir.join("part"), 1_000, &|_| {}).unwrap_err();
+        assert!(err.contains("far more"), "{err}");
+        server.join().unwrap();
     }
 
     #[test]

@@ -19,6 +19,7 @@ const WRITE_BYTES: usize = 64 * 1024;
 const MAX_REPLY_BYTES: usize = 64 * 1024;
 const READ_BYTES: usize = 256 * 1024;
 const LENGTH_CHARS: usize = 32;
+const TOO_BIG: &str = "The server sent back far more than this clip should be.";
 
 pub type OnBytes<'a> = dyn FnMut(&[u8], u64, Option<u64>) -> Result<(), String> + 'a;
 
@@ -73,7 +74,7 @@ impl WinHttp {
         Handle::open(raw, "Opening the web request failed")
     }
 
-    pub fn get(&self, on_bytes: &mut OnBytes) -> Result<(), String> {
+    pub fn get(&self, limit: u64, on_bytes: &mut OnBytes) -> Result<(), String> {
         let request = self.open_request(w!("GET"))?;
         unsafe { WinHttpSendRequest(request.0, None, None, 0, 0, 0) }
             .and_then(|()| unsafe { WinHttpReceiveResponse(request.0, std::ptr::null_mut()) })
@@ -84,6 +85,9 @@ impl WinHttp {
             status => return Err(format!("The server answered {status}.")),
         }
         let total = content_length(&request);
+        if total.is_some_and(|total| total > limit) {
+            return Err(TOO_BIG.to_string());
+        }
         let mut buffer = vec![0u8; READ_BYTES];
         let mut received = 0u64;
         loop {
@@ -94,6 +98,9 @@ impl WinHttp {
                 break;
             }
             received += u64::from(read);
+            if received > limit {
+                return Err(TOO_BIG.to_string());
+            }
             on_bytes(&buffer[..read as usize], received, total)?;
         }
         match total {
